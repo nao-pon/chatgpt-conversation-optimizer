@@ -4,7 +4,6 @@
   const FILE_SIMPLE_METADATA_CACHE = new Map();
   const FILE_DOWNLOAD_RESOLVE_CACHE = new Map();
   const SANDBOX_DOWNLOAD_RESOLVE_CACHE = new Map();
-  const ENABLE_CONVERSATION_API_FALLBACK = true;
 
   /**
    * Determine whether a URL carries a signed ChatGPT download token.
@@ -311,11 +310,7 @@
     }
 
     const refreshReason = getConversationRefreshReason(cached);
-    if (cached && (!ENABLE_CONVERSATION_API_FALLBACK || !refreshReason)) {
-      return cached;
-    }
-
-    if (!ENABLE_CONVERSATION_API_FALLBACK) {
+    if (cached && !refreshReason) {
       return cached;
     }
 
@@ -345,7 +340,7 @@
         return fresh;
       }
     } catch (error) {
-      CGO.log("[warn] conversation refresh failed; using cache", {
+      CGO.log("[warn] conversation API fallback failed", {
         conversationId,
         code: CGO.classifyFetchError?.(error) || "",
         status: error?.status,
@@ -353,14 +348,11 @@
       });
     }
 
-    if (
-      paginatedCompletionError &&
-      cached?.__cgo_history_complete !== true
-    ) {
-      throw paginatedCompletionError;
+    if (cached?.__cgo_history_complete !== true) {
+      throw paginatedCompletionError || new Error("Conversation history is incomplete");
     }
 
-    return cached || CGO.getConversationFromCache(conversationId);
+    return cached;
   }
 
   /**

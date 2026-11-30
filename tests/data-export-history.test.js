@@ -110,3 +110,14 @@ test("export fails instead of silently using a markerless partial cache", async 
     /History completion unavailable/
   );
 });
+
+test("export rejects an incomplete cache even when completion returns without an error", async () => {
+  const CGO = loadDataModule();
+  const partial = makeConversation(["latest"], false);
+  CGO.getConversationFromCache = async () => partial;
+
+  await assert.rejects(
+    () => CGO.getConversationForExport("conversation-1"),
+    /Conversation history is incomplete/
+  );
+});

@@ -1054,8 +1054,15 @@
    */
   function ingestPaginatedConversationResponse(rawData, url, options = {}) {
     const request = parsePaginatedConversationRequest(url);
-    if (!request || !rawData || typeof rawData !== "object") return null;
-    if (!Array.isArray(rawData.messages)) return null;
+    if (!request) return null;
+    if (
+      !Array.isArray(rawData?.messages) ||
+      typeof rawData?.page_info?.has_previous_page !== "boolean"
+    ) {
+      const error = new Error("Conversation history response is invalid");
+      error.code = "invalid_history_response";
+      throw error;
+    }
 
     const state = ensurePaginatedHistoryState(request.conversationId);
     const previousPagination = {
@@ -1094,10 +1101,7 @@
       request.kind,
       request.before
     );
-    const pageInfo =
-      rawData.page_info && typeof rawData.page_info === "object"
-        ? structuredClone(rawData.page_info)
-        : {};
+    const pageInfo = structuredClone(rawData.page_info);
     state.pageInfo = pageInfo;
     state.hasPreviousPage = pageInfo.has_previous_page === true;
     state.complete = pageInfo.has_previous_page === false;
@@ -1268,11 +1272,6 @@
       conversationId
     )}?${params.toString()}`;
     const rawData = await fetchPaginatedHistoryJson(url);
-    if (!Array.isArray(rawData?.messages)) {
-      const error = new Error("Conversation history response is invalid");
-      error.code = "invalid_history_response";
-      throw error;
-    }
     return ingestPaginatedConversationResponse(rawData, url, {
       schedule: false,
       publish: true,
@@ -1307,11 +1306,8 @@
     state.inFlight = (async () => {
       const rawData = await fetchPaginatedHistoryJson(url);
       if (
-        !Array.isArray(rawData?.messages) ||
-        (
-          rawData.messages.length === 0 &&
-          rawData?.page_info?.has_previous_page === true
-        )
+        rawData?.messages?.length === 0 &&
+        rawData?.page_info?.has_previous_page === true
       ) {
         const error = new Error("Conversation history response is invalid");
         error.code = "invalid_history_response";
@@ -2543,57 +2539,29 @@
   }
 
   /**
-   * Ensure the stream conversation's root is attached to the tail of the full conversation so the stream becomes reachable from the full tail.
-   * Modifies `merged.mapping` by reparenting the stream's root node to the full tail when appropriate.
-   * @param {Object} full - Full conversation object; expected to contain `current_node` and a `mapping` of nodes.
-   * @param {Object} stream - Stream conversation object; expected to contain `current_node` and a `mapping` of nodes.
-   * @param {Object} merged - The merged conversation object whose `mapping` will be adjusted.
-   * @returns {boolean} `true` if the stream's current node is connected to the full conversation tail after attempting to anchor, `false` otherwise.
+   * Attach a detached stream branch to the saved conversation's tail.
+   * A branch that already reaches a saved node keeps its existing parent links.
+   * @param {Object} full - Saved conversation payload.
+   * @param {?string} streamCurrent - Current stream node id.
+   * @param {Object} mapping - Merged mapping whose parent links will be adjusted.
    */
-  function anchorStreamRootsToFullTail(full, stream, merged) {
-    const fullTail = full?.current_node || null;
-    if (!fullTail || !merged.mapping[fullTail]) return false;
-
-    const streamCurrent = stream?.current_node || null;
-    if (!streamCurrent || !merged.mapping[streamCurrent]) return false;
-
-    if (isNodeConnectedToTarget(merged.mapping, streamCurrent, fullTail)) {
-      return true;
-    }
-
-    const streamMapping = stream.mapping || {};
-    const streamIds = new Set(Object.keys(streamMapping));
+  function anchorDetachedStreamToFullTail(full, streamCurrent, mapping) {
+    const fullTail = full.current_node;
+    if (!fullTail || !full.mapping[fullTail]) return;
 
     let rootId = streamCurrent;
     const seen = new Set();
 
-    while (rootId && streamIds.has(rootId) && !seen.has(rootId)) {
+    while (rootId && mapping[rootId] && !seen.has(rootId)) {
+      if (full.mapping[rootId]) return;
       seen.add(rootId);
-
-      const parentId = merged.mapping[rootId]?.parent || null;
-
-      // 親がない、または親が stream 外なら、ここが stream 側の先頭
-      if (!parentId || !streamIds.has(parentId)) {
-        break;
+      const parentId = mapping[rootId].parent;
+      if (!parentId || !mapping[parentId]) {
+        mapping[rootId].parent = fullTail;
+        return;
       }
-
       rootId = parentId;
     }
-
-    if (!rootId || !merged.mapping[rootId]) return false;
-
-    merged.mapping[rootId].parent = fullTail;
-
-    const fullTailChildren = Array.isArray(merged.mapping[fullTail].children)
-      ? merged.mapping[fullTail].children
-      : [];
-
-    if (!fullTailChildren.includes(rootId)) {
-      fullTailChildren.push(rootId);
-    }
-    merged.mapping[fullTail].children = fullTailChildren;
-
-    return isNodeConnectedToTarget(merged.mapping, streamCurrent, fullTail);
   }
 
   /**
@@ -2644,7 +2612,7 @@
         merged.mapping[id] = {
           ...existing,
           ...incoming,
-          parent: existing.parent || incoming.parent || null,
+          parent: existing.parent ?? null,
           message: {
             ...(existing.message || {}),
             ...(incoming.message || {}),
@@ -2654,13 +2622,11 @@
       }
     }
 
-    rebuildChildren(merged.mapping);
-
-    anchorStreamRootsToFullTail(full, stream, merged);
-    rebuildChildren(merged.mapping);
-
     const streamCurrent = stream.current_node || null;
     const fullCurrent = full.current_node || null;
+
+    anchorDetachedStreamToFullTail(full, streamCurrent, merged.mapping);
+    rebuildChildren(merged.mapping);
 
     const streamIncomplete =
       stream?.__cgo_stream_incomplete === true ||

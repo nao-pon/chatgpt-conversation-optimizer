@@ -388,6 +388,94 @@ test("paginated ChatGPT history is accumulated for export without rewriting resp
   assert.equal(fetchUrls.length, 2, "known older pages should not be fetched again");
 });
 
+test("export keeps older history when a streamed reply branches from a saved turn", async () => {
+  const harness = createPageHookHarness(async () => {
+    throw new Error("complete history should not be fetched again");
+  });
+  const streamUrl = "/backend-api/f/conversation";
+  await harness.window.__CGO_MAIN_HOOK_API__.handleFetchResponse({
+    args: [streamUrl],
+    response: {
+      clone() {
+        return {
+          async text() {
+            return `data: ${JSON.stringify({
+              type: "input_message",
+              conversation_id: "conversation-1",
+              input_message: makeMessage("user-latest", "user", "Latest question"),
+            })}\n\ndata: ${JSON.stringify({
+              conversation_id: "conversation-1",
+              v: {
+                message: makeMessage("assistant-streamed", "assistant", "Streamed reply", {
+                  parent_id: "user-latest",
+                }),
+              },
+            })}\n\n`;
+          },
+        };
+      },
+    },
+    url: streamUrl,
+  });
+  const stream = await harness.requestCache();
+  assert.equal(stream.current_node, "assistant-streamed");
+
+  const initialUrl = "/backend-api/conversations/conversation-1?num_turns=10";
+  const observeHistory = (payload) => harness.window.__CGO_MAIN_HOOK_API__.handleFetchResponse({
+    args: [initialUrl],
+    response: jsonResponse(payload),
+    url: initialUrl,
+  });
+  harness.window.__CGO = { log() {} };
+  const dataPath = path.join(__dirname, "..", "content", "data.js");
+  vm.runInContext(fs.readFileSync(dataPath, "utf8"), harness.context);
+  const CGO = harness.window.__CGO;
+
+  const savedHistory = {
+    conversation_id: "conversation-1",
+    current_node: "assistant-older",
+    messages: [
+      makeMessage("user-older", "user", "Older question"),
+      makeMessage("assistant-older", "assistant", "Older reply"),
+    ],
+    page_info: { has_previous_page: false },
+  };
+  await observeHistory(savedHistory);
+  const detached = await CGO.getConversationForExport("conversation-1");
+  assert.equal(detached.current_node, "assistant-streamed");
+  assert.equal(detached.mapping["user-latest"].parent, "assistant-older");
+
+  await observeHistory({
+    ...savedHistory,
+    current_node: "assistant-saved",
+    messages: [
+      ...savedHistory.messages,
+      makeMessage("user-latest", "user", "Latest question"),
+      makeMessage("assistant-saved", "assistant", "Saved reply"),
+    ],
+  });
+  const exported = await CGO.getConversationForExport("conversation-1");
+  const chain = CGO.buildExportChain(exported.mapping, exported.current_node);
+
+  assert.deepEqual(Array.from(chain, (message) => message.id), [
+    "user-older", "assistant-older", "user-latest", "assistant-saved",
+  ]);
+  assert.equal(exported.mapping["user-latest"].parent, "assistant-older");
+  assert.equal(exported.mapping["assistant-streamed"].parent, "user-latest");
+});
+
+test("export rejects a history page without a pagination status", async () => {
+  const harness = createPageHookHarness(async () => jsonResponse({
+    conversation_id: "conversation-1",
+    messages: [makeMessage("user-latest", "user", "Latest question")],
+  }));
+
+  await assert.rejects(
+    () => harness.requestCache({ complete: true }),
+    /Conversation history response is invalid/
+  );
+});
+
 test("export adapts history page size and keeps the last successful size", async () => {
   const initialUrl =
     "/backend-api/conversations/conversation-1?include_has_versions=true&num_turns=10";
