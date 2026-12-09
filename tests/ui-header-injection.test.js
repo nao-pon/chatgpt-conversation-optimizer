@@ -126,6 +126,79 @@ test("header action lookup prefers the official trailing actions over the title 
   assert.equal(CGO.findConversationHeaderActions(), officialActionRow);
 });
 
+test("an existing toolbar moves out of the title and into the sibling action row", () => {
+  const titleRow = { id: "title-row" };
+  const titleMenuButton = {
+    parentElement: titleRow,
+    closest() { return headerToolbar; },
+  };
+  const toolbar = {
+    parentElement: titleRow,
+    hidden: true,
+    contains() { return false; },
+  };
+  const headerToolbar = {
+    querySelectorAll(selector) {
+      return selector === "button" ? [titleMenuButton] : [];
+    },
+  };
+  const inlineActions = { id: "inline-action-row" };
+  let prependCount = 0;
+  let trailingActionsMounted = false;
+  const trailingActions = {
+    prepend(element) {
+      assert.equal(element, toolbar);
+      toolbar.parentElement = this;
+      prependCount += 1;
+    },
+  };
+  const surface = {
+    querySelector(selector) {
+      switch (selector) {
+        case ':scope > [data-app-shell-page-header="true"] ~ .gap-toolbar-action':
+          return trailingActionsMounted ? trailingActions : null;
+        case '[data-app-shell-header-toolbar="true"] > .gap-toolbar-action':
+          return inlineActions;
+        case '[data-app-shell-header-toolbar="true"]':
+          return headerToolbar;
+        default:
+          return null;
+      }
+    },
+    querySelectorAll(selector) {
+      return selector === 'button[aria-haspopup="menu"]'
+        ? [titleMenuButton]
+        : [];
+    },
+  };
+  const document = {
+    getElementById(id) {
+      return id === "cgo-settings-panel" ? {} : null;
+    },
+    querySelector(selector) {
+      if (selector === "div.cgo-toolbar") return toolbar;
+      return selector === '[data-testid="app-shell-header-context-menu-surface"]'
+        ? surface
+        : null;
+    },
+  };
+
+  const CGO = loadUi(document);
+  CGO.STATE = { exportToolbarVisible: true };
+  CGO.getConversationIdFromLocation = () => "conversation-id";
+  CGO.updateProjectGuideAlertVisibility = () => {};
+
+  assert.equal(CGO.findConversationHeaderActions(), inlineActions);
+  trailingActionsMounted = true;
+  assert.equal(CGO.findConversationHeaderActions(), trailingActions);
+  CGO.injectExportButtonIntoHeader();
+  CGO.injectExportButtonIntoHeader();
+
+  assert.equal(prependCount, 1);
+  assert.equal(toolbar.parentElement, trailingActions);
+  assert.equal(toolbar.hidden, false);
+});
+
 test("header action lookup uses a native button inside an app-shell obstacle", () => {
   const actionRow = { id: "fallback-action-row" };
   const nativeButton = {

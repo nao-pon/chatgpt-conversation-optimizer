@@ -6,6 +6,8 @@
     '[data-testid="app-shell-header-context-menu-surface"]';
   const MODERN_HEADER_TITLEBAR_SELECTOR =
     'header[data-app-shell-titlebar="true"]';
+  const MODERN_HEADER_TOOLBAR_SELECTOR =
+    '[data-app-shell-header-toolbar="true"]';
   const MODERN_CONVERSATION_CONTENT_SELECTOR =
     '[data-thread-user-message-navigation-content="true"]';
   const CHAT_COMPOSER_SELECTORS = [
@@ -61,9 +63,14 @@
   function findConversationHeaderActionsInSurface(surface) {
     if (!surface) return null;
 
-    // ChatGPT keeps the share/public-link action in the trailing header obstacle.
-    // Prefer that stable layout boundary over generic menu buttons: the latter now
-    // includes the conversation-title dropdown and would place CGO beside the title.
+    // The current app shell puts Share and other trailing controls in a flex
+    // row beside the page header, outside its title toolbar.
+    const trailingActions = surface.querySelector?.(
+      ':scope > [data-app-shell-page-header="true"] ~ .gap-toolbar-action'
+    );
+    if (trailingActions) return trailingActions;
+
+    // Older app-shell layouts mark the action group as a header obstacle.
     const obstacles = surface.querySelectorAll(
       '[data-app-shell-header-obstacle="true"]'
     );
@@ -75,8 +82,16 @@
       }
     }
 
+    const inlineActions = surface.querySelector?.(
+      `${MODERN_HEADER_TOOLBAR_SELECTOR} > .gap-toolbar-action`
+    );
+    if (inlineActions) return inlineActions;
+
     for (const button of surface.querySelectorAll('button[aria-haspopup="menu"]')) {
-      if (!button.closest(".cgo-toolbar") && button.parentElement) {
+      if (
+        !button.closest(`.cgo-toolbar, ${MODERN_HEADER_TOOLBAR_SELECTOR}`) &&
+        button.parentElement
+      ) {
         return button.parentElement;
       }
     }
@@ -1525,6 +1540,13 @@
     display: flex;
     gap: 6px;
     align-items: center;
+    flex-shrink: 0;
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+  }
+
+  .cgo-toolbar[hidden] {
+    display: none;
   }
 
   .cgo-btn {
