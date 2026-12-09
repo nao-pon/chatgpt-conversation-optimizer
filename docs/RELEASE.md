@@ -49,3 +49,30 @@ Before finishing, verify the final commit with:
 git log -1 --pretty=full
 git status --short
 ```
+
+## GitHub Release Notes
+
+Follow the format of the [Version 2.3.1 release notes](https://github.com/nao-pon/chatgpt-conversation-optimizer/releases/tag/v2.3.1). Write in English and summarize user-facing changes since the previous published release tag.
+
+- Use `Version X.Y.Z - Short description` as the GitHub release title and repeat it as the top-level heading in the body.
+- Open with a short summary. Group changes under emoji-led section headings with concise bullet points.
+- Include an **Upgrade notes** section that explains any required migration. For unpacked installations, remind users to reload the extension and refresh open ChatGPT tabs after updating.
+- End with **Full Changelog** linked to the GitHub comparison from the previous release tag (`vA.B.C`) to the new tag (`vX.Y.Z`).
+
+```markdown
+# Version X.Y.Z - Short description
+
+Briefly describe what this release improves for users.
+
+## 🛠️ Topic for this release
+
+- Describe a user-facing fix or improvement.
+
+## 📦 Upgrade notes
+
+Describe any migration requirements.
+
+For an unpacked installation, reload the extension and refresh any open ChatGPT tabs after updating.
+
+Full Changelog: [`vA.B.C...vX.Y.Z`](https://github.com/nao-pon/chatgpt-conversation-optimizer/compare/vA.B.C...vX.Y.Z)
+```
