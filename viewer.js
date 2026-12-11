@@ -290,11 +290,7 @@
       );
       if (!rendered) continue;
 
-      const escapedToken = block.token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      output = output
-        .replace(new RegExp(`<p>\\s*${escapedToken}\\s*</p>`, "g"), rendered)
-        .split(block.token)
-        .join(rendered);
+      output = globalThis.CGORichMarkup.replaceBlockToken(output, block.token, rendered);
     }
 
     return output;

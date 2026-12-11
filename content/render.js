@@ -1235,11 +1235,12 @@
    * @returns {Promise<{css: string, uiJs: string}>} Shared export assets.
    */
   async function getSharedExportAssets() {
-    const [css, uiJs] = await Promise.all([
+    const [css, expressions, uiJs] = await Promise.all([
       CGO.loadExtensionTextFile("shared-export.css"),
+      CGO.loadExtensionTextFile("rich-expressions.js"),
       CGO.loadExtensionTextFile("shared-export-ui.js"),
     ]);
-    return { css, uiJs };
+    return { css, uiJs: `${expressions}\n${uiJs}` };
   }
 
   /**
@@ -1460,11 +1461,7 @@
       );
       if (!rendered) continue;
 
-      const escapedToken = block.token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      output = output
-        .replace(new RegExp(`<p>\\s*${escapedToken}\\s*</p>`, "g"), rendered)
-        .split(block.token)
-        .join(rendered);
+      output = globalThis.CGORichMarkup.replaceBlockToken(output, block.token, rendered);
     }
 
     return output;

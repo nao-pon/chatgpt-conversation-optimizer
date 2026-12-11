@@ -565,10 +565,9 @@
   }
 
   /**
-   * Synchronize conditional rich-markup values with a radio-group selection.
-   * Only pre-rendered, data-bound variants are toggled; no response code is evaluated.
+   * Synchronize rich-markup controls and text within the same rendered block.
    *
-   * @param {HTMLInputElement} input - Changed rich-markup radio input.
+   * @param {HTMLInputElement} input - Changed radio or range input.
    * @returns {void}
    */
   function syncRichMarkupState(input) {
@@ -576,19 +575,150 @@
     const stateName = input?.getAttribute?.("data-cgo-rich-state-input") || "";
     if (!block || !stateName) return;
 
-    const value = input.value || "";
+    const value = input.value;
     for (const candidate of block.querySelectorAll("[data-cgo-rich-state-input]")) {
       if (candidate.getAttribute("data-cgo-rich-state-input") !== stateName) continue;
-      candidate.checked = candidate.value === value;
+      if (candidate.type !== input.type) continue;
+      if (candidate.type === "radio") candidate.checked = candidate.value === value;
+      else if (candidate !== input) candidate.value = value;
     }
     for (const variant of block.querySelectorAll(".cgo-rich-expression-value")) {
       if (variant.getAttribute("data-cgo-rich-state") !== stateName) continue;
       variant.hidden = variant.getAttribute("data-cgo-rich-value") !== value;
     }
+    for (const text of block.querySelectorAll("[data-cgo-rich-state-text]")) {
+      if (text.getAttribute("data-cgo-rich-state-text") === stateName) text.textContent = value;
+    }
+  }
+
+  function getChecklistInputs(block, state) {
+    return Array.from(block.querySelectorAll("input[data-cgo-rich-checklist-input]"))
+      .filter((input) => input.dataset.cgoRichChecklistInput === state);
+  }
+
+  function getCheckedChecklistIndices(inputs) {
+    return new Set(inputs.filter((input) => input.checked)
+      .map((input) => Number(input.dataset.cgoRichChecklistIndex)));
+  }
+
+  function syncChecklist(input) {
+    const block = input.closest(".cgo-rich-block");
+    if (!block) return;
+    const state = input.dataset.cgoRichChecklistInput;
+    const inputs = getChecklistInputs(block, state);
+    for (const candidate of inputs) {
+      if (candidate.dataset.cgoRichChecklistIndex === input.dataset.cgoRichChecklistIndex) {
+        candidate.checked = input.checked;
+      }
+    }
+    updateChecklistStatus(block, state, inputs);
+  }
+
+  function updateChecklistStatus(block, state, inputs) {
+    const checked = getCheckedChecklistIndices(inputs).size;
+    for (const count of block.querySelectorAll("[data-cgo-rich-checklist-count]")) {
+      if (count.dataset.cgoRichChecklistCount === state) count.textContent = String(checked);
+    }
+    for (const bar of block.querySelectorAll("[data-cgo-rich-checklist-progress]")) {
+      if (bar.dataset.cgoRichChecklistProgress !== state) continue;
+      const total = Number(bar.dataset.cgoRichChecklistTotal);
+      bar.style.width = `${total ? checked / total * 100 : 0}%`;
+    }
+    for (const button of block.querySelectorAll("[data-cgo-rich-checklist-requires]")) {
+      if (button.dataset.cgoRichChecklistRequires === state) {
+        button.disabled = checked < Number(button.dataset.cgoRichChecklistTotal);
+      }
+    }
+  }
+
+  async function copyChecklist(button, getLabel) {
+    const block = button.closest(".cgo-rich-block");
+    if (!block || button.disabled || button.dataset.cgoCopying) return;
+    const report = JSON.parse(button.dataset.cgoRichChecklistCopy);
+    let text = report.text;
+    if (text === undefined) {
+      const checked = getCheckedChecklistIndices(getChecklistInputs(block, report.state));
+      const lines = report.items.map((item, index) => (checked.has(index) ? report.checked : report.unchecked) + item);
+      text = report.heading + lines.join(report.separator);
+    }
+    await copyAndShowStatus(button, text, getLabel);
+  }
+
+  async function copyAndShowStatus(button, text, getLabel) {
+    if (button.disabled || button.dataset.cgoCopying) return;
+    const original = Array.from(button.childNodes);
+    button.dataset.cgoCopying = "true";
+    const copied = await copyTextRobust(text);
+    if (!copied) showMarkdownModal(text, getLabel);
+    button.textContent = copied
+      ? getLabel("copied_button", "Copied")
+      : getLabel("copy_failed_button", "Copy failed");
+    setTimeout(() => {
+      button.replaceChildren(...original);
+      delete button.dataset.cgoCopying;
+    }, 1200);
+  }
+
+  const models = new WeakMap();
+
+  function getRichModel(block) {
+    if (!block?.dataset.cgoRichModel || !globalThis.CGORichExpressions) return null;
+    if (!models.has(block)) models.set(block, Object.assign(Object.create(null), JSON.parse(block.dataset.cgoRichModel)));
+    return models.get(block);
+  }
+
+  function evaluateBinding(binding, values) {
+    if (binding.tests) return binding.tests.every((test) => evaluateBinding(test, values) ?? true);
+    return globalThis.CGORichExpressions.evaluate(binding.ast, { ...values, ...binding.locals });
+  }
+
+  function refreshRichModel(block, values) {
+    for (const element of block.querySelectorAll("[data-cgo-rich-expression]")) {
+      const binding = JSON.parse(element.dataset.cgoRichExpression);
+      const value = evaluateBinding(binding, values);
+      if (value === undefined) continue;
+      if (binding.target === "hidden") element.hidden = !value;
+      else if (binding.target === "disabled") element.disabled = Boolean(value);
+      else element.textContent = String(value);
+    }
+    const nonnegativeSvg = ["r", "rx", "ry", "width", "height"];
+    for (const graphic of block.querySelectorAll("[data-cgo-rich-svg-bindings]")) {
+      for (const { id, attrs } of JSON.parse(graphic.dataset.cgoRichSvgBindings)) {
+        const shape = graphic.querySelector(`#${CSS.escape(id)}`);
+        if (!shape) continue;
+        for (const binding of attrs) {
+          const name = binding.target;
+          if (!["x", "y", "x1", "x2", "y1", "y2", "cx", "cy", ...nonnegativeSvg].includes(name)) continue;
+          const value = evaluateBinding(binding, values);
+          if (typeof value === "number") shape.setAttribute(name, String(nonnegativeSvg.includes(name) ? Math.max(0, value) : value));
+        }
+      }
+    }
+    for (const input of block.querySelectorAll("[data-cgo-rich-model-input]")) {
+      const value = values[input.dataset.cgoRichModelInput];
+      if (input.type === "checkbox") input.checked = value === true;
+      else if (input.type === "radio") input.checked = input.value === value;
+      else if (value !== undefined && input.value !== String(value)) input.value = String(value);
+    }
+    for (const output of block.querySelectorAll("[data-cgo-rich-state-text]")) {
+      const value = values[output.dataset.cgoRichStateText];
+      if (value !== undefined) output.textContent = String(value);
+    }
+  }
+
+  function handleModelInput(event) {
+    const input = event.target?.closest?.("[data-cgo-rich-model-input]");
+    const block = input?.closest(".cgo-rich-block");
+    const values = getRichModel(block);
+    if (!values) return;
+    const name = input.dataset.cgoRichModelInput;
+    if (!Object.hasOwn(values, name)) return;
+    values[name] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
+    refreshRichModel(block, values);
   }
 
   function initRichMarkupControls() {
-    for (const input of document.querySelectorAll(".cgo-rich-radio input:checked[data-cgo-rich-state-input]")) {
+    for (const input of document.querySelectorAll(".cgo-rich-radio input:checked[data-cgo-rich-state-input], .cgo-rich-slider[data-cgo-rich-state-input]")) {
       syncRichMarkupState(input);
     }
   }
@@ -613,6 +743,42 @@
       if (zoomImage) {
         event.preventDefault();
         showImageZoom(zoomImage, getLabel);
+        return;
+      }
+
+      const checklistCopy = event.target.closest("button[data-cgo-rich-checklist-copy]");
+      if (checklistCopy) {
+        await copyChecklist(checklistCopy, getLabel);
+        return;
+      }
+
+      const modelButton = event.target.closest("button[data-cgo-rich-model-copy], button[data-cgo-rich-model-actions]");
+      if (modelButton) {
+        const block = modelButton.closest(".cgo-rich-block");
+        const values = getRichModel(block);
+        if (!values || modelButton.disabled) return;
+        if (modelButton.dataset.cgoRichModelCopy) {
+          const text = evaluateBinding({ ast: JSON.parse(modelButton.dataset.cgoRichModelCopy) }, values);
+          if (typeof text === "string") await copyAndShowStatus(modelButton, text, getLabel);
+        } else {
+          for (const { name, ast } of JSON.parse(modelButton.dataset.cgoRichModelActions)) {
+            if (typeof values[name] !== "number") continue;
+            const binding = ast[0] === "predicate" ? { ast: ast[2], locals: { [ast[1]]: values[name] } } : { ast };
+            const result = evaluateBinding(binding, values);
+            if (typeof result === "number") values[name] = result;
+          }
+          refreshRichModel(block, values);
+        }
+        return;
+      }
+
+      const checklistClear = event.target.closest("button[data-cgo-rich-checklist-clear]");
+      const checklistBlock = checklistClear?.closest(".cgo-rich-block");
+      if (checklistBlock) {
+        const state = checklistClear.dataset.cgoRichChecklistClear;
+        const inputs = getChecklistInputs(checklistBlock, state);
+        for (const input of inputs) input.checked = false;
+        updateChecklistStatus(checklistBlock, state, inputs);
         return;
       }
 
@@ -687,8 +853,20 @@
     }, { passive: false });
 
     document.addEventListener("change", (event) => {
+      const checkbox = event.target?.closest?.("input[data-cgo-rich-checklist-input]");
+      if (checkbox) {
+        syncChecklist(checkbox);
+        return;
+      }
       const input = event.target?.closest?.(".cgo-rich-radio input[data-cgo-rich-state-input]");
       if (input) syncRichMarkupState(input);
+      if (event.target?.matches?.("select, input[type=radio], input[type=checkbox]")) handleModelInput(event);
+    });
+
+    document.addEventListener("input", (event) => {
+      const input = event.target?.closest?.(".cgo-rich-slider[data-cgo-rich-state-input]");
+      if (input) syncRichMarkupState(input);
+      if (!event.target?.matches?.("select, input[type=radio], input[type=checkbox]")) handleModelInput(event);
     });
 
     if (enableHighlight) waitForHljs();

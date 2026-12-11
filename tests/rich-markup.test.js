@@ -3,12 +3,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
+const marked = require("../vendor/marked.min.js");
 
 function loadRichMarkup() {
   const context = vm.createContext({ console });
   context.globalThis = context;
-  const filePath = path.join(__dirname, "..", "rich-markup.js");
-  vm.runInContext(fs.readFileSync(filePath, "utf8"), context, { filename: filePath });
+  for (const name of ["rich-expressions.js", "rich-visuals.js", "rich-markup.js"]) {
+    const filePath = path.join(__dirname, "..", name);
+    vm.runInContext(fs.readFileSync(filePath, "utf8"), context, { filename: filePath });
+  }
   return context.CGORichMarkup;
 }
 
@@ -153,6 +156,281 @@ test("expands safe body collections and pre-renders interactive radio table valu
   assert.doesNotMatch(html, /\{#each|\{mode ===/);
 });
 
+test("renders a card with literal radio options and a labeled numeric slider in both rendering paths", () => {
+  const rich = loadRichMarkup();
+  const source = `<card gap={3}>
+<title size="lg">電気錠制御設定</title>
+<caption>設定画面のイメージ</caption>
+{@body const [mode,setMode] = DIL.useState("aut")}
+{@body const [seconds,setSeconds] = DIL.useState(5)}
+<radio-group direction="col" value={mode} onChange={setMode}>
+<radio value="jema">JEM-A</radio><radio value="aut">通電時解錠</radio><radio value="aur">通電時施錠</radio>
+</radio-group>
+<divider/>
+<row><label>一時解錠時間</label><spacer/>**{seconds}秒**</row>
+<slider min={1} max={30} step={1} value={seconds} onChange={setSeconds}/>
+<box background="surface-secondary" radius="md" padding={3} gap={1}>
+<caption>制御方式</caption>
+**{mode==="jema"?"パルス制御":mode==="aut"?"通電時解錠":"通電時施錠"}**
+<caption>状態監視：{mode==="jema"?"MONITOR":"施解錠接点"}</caption>
+</box>
+</card>`;
+
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const { blocks } = rich.extractBlocks(input);
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].ast.tag, "card");
+    const html = rich.renderBlock(blocks[0].ast, (value, { inline }) => (
+      inline ? marked.parseInline(value.trim()) : marked.parse(value.trim())
+    ), { context: blocks[0].context });
+
+    assert.match(html, /class="cgo-rich-card [^"]*cgo-rich-gap-3/);
+    const label = html.match(/<label class="cgo-rich-label" for="([^"]+)">一時解錠時間<\/label>/);
+    const slider = html.match(/<input type="range"[^>]+min="1" max="30" step="1" value="5" id="([^"]+)" data-cgo-rich-state-input="seconds"[^>]*>/);
+    assert.ok(label && slider);
+    assert.equal(label[1], slider[1]);
+    assert.match(html, /<strong><span data-cgo-rich-state-text="seconds">5<\/span>秒<\/strong>/);
+    assert.match(html, /<strong><span[^>]*data-cgo-rich-value="aut">通電時解錠<\/span>/);
+    assert.match(html, /状態監視：<span[^>]*data-cgo-rich-value="aut">施解錠接点<\/span>/);
+    assert.match(html, /data-cgo-rich-value="jema" hidden>MONITOR<\/span>/);
+    assert.match(html, /data-cgo-rich-value="aur" hidden>通電時施錠<\/span>/);
+    assert.doesNotMatch(html, /\{@body|onChange|\{mode|\{seconds/);
+  }
+});
+
+test("keeps card state local and interpolates text outside literal Markdown code only", () => {
+  const rich = loadRichMarkup();
+  const first = '<card>{@body const [seconds,setSeconds] = DIL.useState(5)}<caption>{seconds} `{seconds}`</caption></card>';
+  const second = '<card>{@body const [seconds,setSeconds] = DIL.useState(20)}<caption>{seconds}</caption></card>';
+  const source = `\`\`${first}\`\`\n\n${first}\n\n${second}\n\n<card>{seconds}</card>`;
+  const extracted = rich.extractBlocks(source);
+  assert.equal(extracted.blocks.length, 3);
+  assert.ok(extracted.source.includes(first));
+  const html = extracted.blocks.map((block) => rich.renderBlock(
+    block.ast,
+    (value, { inline }) => inline ? marked.parseInline(value.trim()) : marked.parse(value.trim()),
+    { context: block.context }
+  ));
+  assert.match(html[0], /data-cgo-rich-state-text="seconds">5<\/span> <code>\{seconds\}<\/code>/);
+  assert.match(html[1], /data-cgo-rich-state-text="seconds">20<\/span>/);
+  assert.match(html[2], /\{seconds\}/);
+});
+
+test("renders inline each lists, status icons, and percentage-width bars in a card", () => {
+  const rich = loadRichMarkup();
+  const source = `<card gap={3}>
+<row align="center">**Stage 6B**<spacer/><title size="xl">14 / 17</title></row>
+<row gap={0}>
+<box height={8} radius="sm" background="#16a34a" width="82.35%"/>
+<box height={8} radius="sm" background="#d97706" width="17.65%"/>
+</row>
+<grid columns={2}>
+<grid-item><caption>合格</caption><title>14項目</title></grid-item>
+<grid-item><caption>再試験・未確認</caption><title>3項目</title></grid-item>
+</grid>
+<divider/>
+{#each ["相互認証", '暗号化通信', "電源断からの復旧",] as t}
+<row align="center"><icon name="check-circle-filled" color="success"/><text size="sm">{t}</text></row>
+{/each}
+<divider/>
+{#each ["再試験", "接続確認"] as t}
+<row align="center"><icon name="clock" color="warning"/><text size="sm">{t}</text></row>
+{/each}
+</card>`;
+
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const { blocks } = rich.extractBlocks(input);
+    assert.equal(blocks.length, 1);
+    const { ast, context } = blocks[0];
+    const html = rich.renderBlock(ast, (value, { inline }) => (
+      inline ? marked.parseInline(value.trim()) : marked.parse(value.trim())
+    ), { context });
+
+    assert.match(html, /style="width:82\.35%;height:8px;background-color:#16a34a"/);
+    assert.match(html, /style="width:17\.65%;height:8px;background-color:#d97706"/);
+    assert.match(html, /cgo-rich-grid-columns-2/);
+    assert.equal((html.match(/data-icon="check-circle-filled"/g) || []).length, 3);
+    assert.equal((html.match(/data-icon="clock"/g) || []).length, 2);
+    const labels = [...html.matchAll(/class="cgo-rich-text cgo-rich-text-size-sm">([^<]+)</g)];
+    assert.deepEqual(labels.map(([, label]) => label), ["相互認証", "暗号化通信", "電源断からの復旧", "再試験", "接続確認"]);
+    assert.doesNotMatch(html, /\{[#/]each|\{t\}/);
+  }
+});
+
+test("keeps each array values literal and accepts only validated box styles", () => {
+  const rich = loadRichMarkup();
+  const source = `<card>
+{@body const labels = ["</card>", "[**text**]", "{label}"]}
+{#each labels as label}
+<text>{label}</text>
+{/each}
+{#each ["</card>", "{/each}", "[a](https://example.test)"] as value}
+<text>{value}</text>
+{/each}
+{#each [] as unused}<title>Empty</title>{/each}
+<box height={-1} width="1px;display:none" background="url(https://example.test)"/>
+</card>`;
+  const { blocks } = rich.extractBlocks(rich.normalizeChatgptUiArtifacts(source));
+  assert.equal(blocks.length, 1);
+  const { ast, context } = blocks[0];
+  const html = rich.renderBlock(ast, (value) => marked.parseInline(value.trim()), { context });
+
+  assert.equal((html.match(/&#60;&#47;card&#62;/g) || []).length, 2);
+  assert.match(html, /&#91;&#42;&#42;text&#42;&#42;&#93;/);
+  assert.match(html, /&#123;label&#125;/);
+  assert.match(html, /&#123;&#47;each&#125;/);
+  assert.doesNotMatch(html, /<a |<strong>|Empty|style=|url\(/);
+});
+
+test("renders indexed checklist bindings, progress, and a structured copy action", () => {
+  const rich = loadRichMarkup();
+  const source = [
+    '{@body const tests=["ビルド","BLE専用モード","再接続"]}',
+    '{@body const [checks,setChecks]=DIL.useState(tests.map(()=>false))}',
+    '<card gap={2}>',
+    '<title size="lg" tabularNums={true}>{checks.filter(Boolean).length}/{tests.length}</title>',
+    '<box height={6} radius="full" background="surface-tertiary">',
+    '<box height={6} radius="full" background="#16a34a" width={`${checks.filter(Boolean).length/tests.length*100}%`}/>',
+    '</box>',
+    '{#each tests as t,i}',
+    '<checkbox checked={checks[i]} onChange={v=>setChecks(old=>old.map((x,j)=>i===j?v:x))}>{t}</checkbox>',
+    '{/each}',
+    '<button variant="outline" block={true} onClick={()=>GenUI.copy("実機検証\\n"+tests.map((t,i)=>(checks[i]?"[PASS] ":"[未確認] ")+t).join("\\n"))}>検証結果をコピー</button>',
+    '<button onClick={()=>GenUI.issueNewTurn("test")}>対象外の操作</button>',
+    '</card>',
+  ].join("\n");
+
+  const aliasSource = source
+    .replace('<card gap={2}>', '{@body const count=checks.filter(Boolean).length}\n<card gap={2}>')
+    .replace('{checks.filter(Boolean).length}/{tests.length}', '{count}/{tests.length}')
+    .replace('${checks.filter(Boolean).length/tests.length*100}', '${count/tests.length*100}');
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source), aliasSource]) {
+    const { blocks } = rich.extractBlocks(input);
+    assert.equal(blocks.length, 1);
+    const { ast, context } = blocks[0];
+    const html = rich.renderBlock(ast, (value, { inline }) => (
+      inline ? marked.parseInline(value.trim()) : marked.parse(value.trim())
+    ), { context });
+
+    assert.match(html, /cgo-rich-tabular-nums"><span data-cgo-rich-checklist-count="checks">0<\/span>\/3/);
+    assert.match(html, /style="width:0%;height:6px;background-color:#16a34a" data-cgo-rich-checklist-progress="checks" data-cgo-rich-checklist-total="3"/);
+    const indices = [...html.matchAll(/data-cgo-rich-checklist-input="checks" data-cgo-rich-checklist-index="(\d+)"/g)];
+    assert.deepEqual(indices.map(([, index]) => index), ["0", "1", "2"]);
+    const copy = html.match(/data-cgo-rich-checklist-copy="([^"]+)">検証結果をコピー/);
+    assert.ok(copy);
+    assert.deepEqual(JSON.parse(copy[1].replace(/&quot;/g, '"')), {
+      state: "checks",
+      items: ["ビルド", "BLE専用モード", "再接続"],
+      heading: "実機検証\n",
+      checked: "[PASS] ",
+      unchecked: "[未確認] ",
+      separator: "\n",
+    });
+    assert.match(html, /<span>対象外の操作<\/span>/);
+    assert.doesNotMatch(html, /\{#each|checks\[i\]|onChange|onClick|GenUI\./i);
+  }
+});
+
+test("renders the controls and initial values of the attached nine-sample collection", () => {
+  const rich = loadRichMarkup();
+  const safeSvg = loadSafeSvg();
+  const source = fs.readFileSync(path.join(__dirname, "fixtures", "rich-markup-samples.md"), "utf8").replace(/\r\n/g, "\n");
+
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const extracted = rich.extractBlocks(input);
+    assert.equal(extracted.blocks.filter(({ ast }) => ast.tag === "card").length, 8);
+    assert.equal((extracted.source.match(/^## Sample \d\d/gm) || []).length, 9);
+    assert.match(extracted.source, /```cpp\nconstexpr int LED_PIN = 10;/);
+
+    const render = (block) => rich.renderBlock(block.ast, (value, { inline }) => (
+      inline ? marked.parseInline(value.trim()) : marked.parse(value.trim())
+    ), { context: block.context });
+    const cards = extracted.blocks.filter(({ ast }) => ast.tag === "card");
+    const layout = render(cards[0]);
+    assert.match(layout, /cgo-rich-align-center cgo-rich-justify-center" style="width:48px;height:48px"/);
+    assert.match(layout, /data-icon="cpu"/);
+    assert.match(layout, /data-icon="wifi"/);
+    assert.match(layout, /data-icon="bluetooth"/);
+    assert.match(layout, /cgo-rich-text-size-2xl/);
+
+    const controls = render(cards[1]);
+    assert.equal((controls.match(/data-cgo-rich-model-actions=/g) || []).length, 3);
+    assert.match(controls, /<fieldset class="cgo-rich-segments"/);
+    assert.equal((controls.match(/cgo-rich-conditional"[^>]+ hidden>/g) || []).length, 3);
+
+    const calculator = render(cards[2]);
+    assert.match(calculator, /<datalist[^>]*><option value="3">3 V<\/option>/);
+    assert.match(calculator, /<math class="cgo-rich-math" display="block">/);
+    assert.match(calculator, /data-cgo-rich-expression="[^"]+">6\.00<\/span> W/);
+    assert.match(calculator, /data-cgo-rich-svg-bindings="/);
+
+    const form = render(cards[3]);
+    assert.match(form, /data-cgo-rich-model-input="date"/);
+    assert.match(form, /data-cgo-rich-model-input="memo"/);
+    assert.match(form, /data-cgo-rich-model-copy=/);
+    assert.match(form, /&quot;network&quot;: &quot;dhcp&quot;/);
+    assert.doesNotMatch(form, /&quot;ip_address&quot;: &quot;192/);
+
+    const devices = render(cards[4]);
+    assert.equal((devices.match(/<tr data-cgo-rich-expression=/g) || []).length, 5);
+    assert.match(devices, />4<\/span>\/5 Online/);
+    assert.match(devices, /<select class="cgo-rich-form-control" data-cgo-rich-model-input="filter"/);
+
+    const charts = render(cards[5]);
+    assert.match(charts, /data-chart-type="line"[^]*<polyline/);
+    assert.match(charts, /data-chart-type="bar"[^]*<rect/);
+    assert.match(charts, /data-chart-type="pie"[^]*<path/);
+
+    const diagram = cards[6].ast.children.find((node) => node.type === "svg");
+    assert.equal(safeSvg.hasUnresolvedTemplateSyntax(diagram.markup), false);
+    assert.match(diagram.markup, /<rect x="8"[^>]+>[^]*<rect x="122"[^>]+>[^]*<rect x="236"/);
+    assert.match(diagram.markup, />SESAME<\/text>/);
+
+    const popover = render(cards[7]);
+    assert.match(popover, /<details class="cgo-rich-popover"><summary/);
+    assert.match(popover, /data-cgo-rich-checklist-progress="checked" data-cgo-rich-checklist-total="3"/);
+    assert.match(popover, /data-cgo-rich-checklist-requires="checked"[^>]* disabled>確認結果をコピー/);
+    assert.match(popover, /data-cgo-rich-checklist-clear="checked">チェックをクリア/);
+    assert.equal((popover.match(/data-cgo-rich-checklist-input="checked"/g) || []).length, 3);
+
+    const underline = extracted.blocks.find(({ ast }) => ast.tag === "underline");
+    assert.equal(underline.inline, true);
+    assert.equal(render(underline), "<u>下線</u>");
+    const formulas = extracted.blocks.filter(({ ast }) => ast.type === "math").map(render);
+    assert.equal(formulas.length, 2);
+    assert.match(formulas[0], /<mi>P<\/mi><mo>=<\/mo><mi>V<\/mi><mi>I<\/mi>/);
+    assert.match(formulas[1], /<msubsup><mo>∫<\/mo><mn>0<\/mn><mi>t<\/mi><\/msubsup>/);
+  }
+});
+
+test("keeps unsupported response calls inert and does not parse math in code examples", () => {
+  const rich = loadRichMarkup();
+  const source = [
+    '{@body const [count,setCount]=DIL.useState(2)}',
+    '<card><text>{count.constructor("return 9")()}</text>',
+    '<button onClick={()=>fetch("https://example.test")}>外部操作</button>',
+    '<button onClick={()=>setCount(3)}>更新</button></card>',
+    '```text', '\\(P=VI\\)', '```',
+  ].join("\n");
+  const { blocks } = rich.extractBlocks(source);
+  assert.equal(blocks.length, 1);
+  const { ast, context } = blocks[0];
+  const html = rich.renderBlock(ast, (value) => marked.parseInline(value.trim()), { context });
+  assert.match(html, /<span>外部操作<\/span>/);
+  assert.equal((html.match(/data-cgo-rich-model-actions=/g) || []).length, 1);
+  assert.doesNotMatch(html, /\sonclick=|data-cgo-rich-expression=/i);
+});
+
+test("restores rich placeholders in text without substituting inside sanitized attributes", () => {
+  const rich = loadRichMarkup();
+  const { blocks: [block] } = rich.extractBlocks("<underline>example</underline>");
+  const { token } = block;
+  const rendered = "<u>$&amp; $' $`</u>";
+  const link = `<a title="${token}">link</a>`;
+  assert.equal(rich.replaceBlockToken(`<p>${token}</p>${link}<p>Before ${token} after</p>`, token, rendered),
+    `${rendered}${link}<p>Before ${rendered} after</p>`);
+});
+
 test("renders numbered connected lists recursively inside a box", () => {
   const rich = loadRichMarkup();
   const source = `<box border radius="lg" padding={3} gap={2}>
@@ -213,6 +491,11 @@ test("converts proprietary CodeBlock components to fenced Markdown", () => {
 
   assert.match(normalized, /```text\nOPEN ── Relay\nCLOSE ── Relay\n```/);
   assert.doesNotMatch(normalized, /CodeBlock/);
+
+  const example = `<card>{#each ["example"] as item}<text>{item}</text>{/each}</card>`;
+  const normalizedExample = rich.normalizeChatgptUiArtifacts(`<CodeBlock language="text">${example}</CodeBlock>`);
+  assert.ok(normalizedExample.includes(`\`\`\`text\n${example}\n\`\`\``));
+  assert.equal(rich.extractBlocks(normalizedExample).blocks.length, 0);
 });
 
 test("removes interactive button and label wrappers while preserving their readable text", () => {
