@@ -42,6 +42,7 @@
         expect(")");
         return value;
       }
+      if (take("[")) return ["array", list("]", expression)];
       if (take("{")) {
         return ["object", list("}", () => {
           if (take("...")) return [null, expression()];
@@ -128,6 +129,7 @@
         return value[a];
       }
       if (kind === "template") return a.map((part) => String(read(part, scope))).join("");
+      if (kind === "array") return a.map((item) => read(item, scope));
       if (kind === "choose") return read(read(a, scope) ? b : c, scope);
       if (kind === "object") {
         const result = Object.create(null);

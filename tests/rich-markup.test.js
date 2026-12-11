@@ -431,6 +431,62 @@ test("restores rich placeholders in text without substituting inside sanitized a
     `${rendered}${link}<p>Before ${rendered} after</p>`);
 });
 
+test("uses outer loop objects in nested bar loops, SVG templates, and conditional badges", () => {
+  const rich = loadRichMarkup();
+  const safeSvg = loadSafeSvg();
+  const source = [
+    '<card>{#each [{t:"Heap",a:4096,b:3072},{t:"Block",a:3072,b:2048}] as d}',
+    '<box>**{d.t}**',
+    '{#each [{v:d.a,c:"#94a3b8"},{v:d.b,c:"#2563eb"}] as a}',
+    '<row><box height={23} background={a.c} width={`${a.v/4096*100}%`}/><text>{(a.v/1024).toFixed(1)} KiB</text></row>',
+    '{/each}',
+    '<caption>差分：{((d.b-d.a)/1024).toFixed(2)} KiB</caption>',
+    '</box>{/each}</card>',
+    '<box border={{size:1,color:"#2563eb"}}>',
+    '<svg viewBox="0 0 340 100">',
+    '{#each [{a:0,b:3,c:"#94a3b8"},{a:3,b:8,c:"#2563eb"}] as d}',
+    '<rect x={12+d.a*7} y="25" width={(d.b-d.a)*7-1} height="32" fill={d.c} fillOpacity={d.c==="#94a3b8"?.3:1}/>',
+    '{/each}',
+    '{#each [0,3,8] as n}<path d={`M${12+n*7} 59 v6`} stroke="currentColor"/><text x={12+n*7} y="79">{n}s</text>{/each}',
+    '</svg>',
+    '{#each [{n:"A",c:2},{n:"B",c:1},{n:"C",c:0}] as d}',
+    '<box background={d.c===2?"#16a34a":d.c===1?"#2563eb":"surface-tertiary"}>',
+    '{#if d.c===2}<icon name="check" color="#ffffff"/>{:else}<text color={d.c===1?"#ffffff":"secondary"}>{d.n}</text>{/if}',
+    '</box>{/each}',
+    '</box>',
+  ].join("\n");
+
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const { blocks } = rich.extractBlocks(input);
+    assert.equal(blocks.length, 2);
+    const render = (block) => rich.renderBlock(block.ast, (value, { inline }) => (
+      inline ? marked.parseInline(value.trim()) : marked.parse(value.trim())
+    ), { context: block.context });
+
+    const bars = render(blocks[0]);
+    assert.match(bars, /<strong>Heap<\/strong>/);
+    assert.match(bars, /width:100%;height:23px;background-color:#94a3b8/);
+    assert.match(bars, /width:75%;height:23px;background-color:#2563eb/);
+    assert.match(bars, /width:50%;height:23px;background-color:#2563eb/);
+    assert.match(bars, />4&#46;0 KiB<\/span>/);
+    assert.equal((bars.match(/差分：&#45;1&#46;00 KiB/g) || []).length, 2);
+    assert.doesNotMatch(bars, /\{#each|\b[ad]\.\w+/);
+
+    const diagram = blocks[1].ast.children.find((node) => node.type === "svg");
+    assert.equal(safeSvg.hasUnresolvedTemplateSyntax(diagram.markup), false);
+    assert.match(diagram.markup, /<rect x="12" y="25" width="20" height="32" fill="#94a3b8" fillOpacity="0\.3"/);
+    assert.match(diagram.markup, /<path d="M68 59 v6"/);
+    assert.match(diagram.markup, /<text x="68" y="79">8s<\/text>/);
+
+    const badges = render(blocks[1]);
+    assert.match(badges, /cgo-rich-has-border" style="border-width:1px;border-color:#2563eb"/);
+    assert.match(badges, /data-icon="check" style="color:#ffffff"/);
+    assert.match(badges, /style="color:#ffffff">B<\/span>/);
+    assert.match(badges, /cgo-rich-color-secondary">C<\/span>/);
+    assert.doesNotMatch(badges, />A<\/span>|data-cgo-rich-expression=/);
+  }
+});
+
 test("renders numbered connected lists recursively inside a box", () => {
   const rich = loadRichMarkup();
   const source = `<box border radius="lg" padding={3} gap={2}>

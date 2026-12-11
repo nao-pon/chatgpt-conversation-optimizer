@@ -87,6 +87,8 @@
     clock: `
       <circle cx="12" cy="12" r="9"/>
       <path d="M12 7v5l3 2"/>`,
+    check: `<path d="m5 12 4 4L19 6"/>`,
+    "circle-dot": `<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2" fill="currentColor"/>`,
     cpu: `
       <rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx="1"/>
       <path d="M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>`,
@@ -292,58 +294,56 @@
     return directives;
   }
 
-  function evaluateLoopNumber(expression, bindings) {
-    const tokens = expression.trim().split(/\s*([+*/-])\s*/);
-    if (tokens.length < 3) return undefined;
-    const read = (token) => bindings.has(token) ? bindings.get(token) : parseNumber(token);
-    let term = read(tokens[0]);
-    if (typeof term !== "number") return undefined;
-    let sum = 0;
-    let sign = 1;
-    for (let index = 1; index < tokens.length; index += 2) {
-      const operator = tokens[index];
-      const number = read(tokens[index + 1]);
-      if (typeof number !== "number") return undefined;
-      if (operator === "*") term *= number;
-      else if (operator === "/") term /= number;
-      else {
-        sum += sign * term;
-        term = number;
-        sign = operator === "-" ? -1 : 1;
-      }
-    }
-    const result = sum + sign * term;
-    return Number.isFinite(result) ? result : undefined;
-  }
-
   function interpolateEachText(source, bindings, start, codeRanges) {
     if (!bindings.size) return source;
-    const pattern = /(?:([a-zA-Z][\w-]*)\s*=\s*)?\{([^{}\r\n]{1,256})\}/g;
-    const reference = /^([a-zA-Z_$][\w$]*)(?:\.([a-zA-Z_$][\w$]*)|\[\s*([a-zA-Z_$][\w$]*)\s*\])?$/;
-    return source.replace(pattern, (literal, attribute, expression, offset) => {
-      if (isInsideRange(start + offset, codeRanges)) return literal;
-      const match = expression.trim().match(reference);
-      if (!match) {
-        const number = attribute && evaluateLoopNumber(expression, bindings);
-        return typeof number === "number" ? `${attribute}="${number}"` : literal;
+    const scope = Object.fromEntries(bindings);
+    const tags = /<[a-z][\w-]*(?=[\s/>])/gi;
+    let tag = tags.exec(source);
+    let output = "";
+    let cursor = 0;
+    for (let offset = source.indexOf("{"); offset >= 0; offset = source.indexOf("{", offset + 1)) {
+      if (isInsideRange(start + offset, codeRanges)) continue;
+      const end = findDirectiveEnd(source, offset);
+      if (end < 0) continue;
+      const expression = source.slice(offset + 1, end - 1).trim();
+      const branch = expression.match(/^(#if|:else\s+if)\s+([\s\S]+)$/);
+      const indexed = expression.match(/^([a-zA-Z_$][\w$]*)\[\s*([a-zA-Z_$][\w$]*)\s*\]$/);
+      let prefix = offset - 1;
+      while (prefix >= cursor && /\s/.test(source[prefix])) prefix -= 1;
+      let tagEnd;
+      while (tag && tag.index < offset) {
+        tagEnd = findUiTagEnd(source, tag.index);
+        if (tagEnd > offset) break;
+        if (tagEnd > 0) tags.lastIndex = tagEnd;
+        tag = tags.exec(source);
       }
-      const [, alias, property, index] = match;
-      if (index) {
-        const itemIndex = bindings.get(index);
-        return Number.isInteger(itemIndex) ? literal.replace(/\[\s*[\w$]+\s*\]/, `[${itemIndex}]`) : literal;
+      const attribute = tagEnd > offset && source[prefix] === "=" &&
+        findUiTagEnd(`${source.slice(tag.index, offset)}>`, 0) === offset - tag.index + 1;
+      const ast = expressions?.parse(branch?.[2] ?? expression);
+      const value = ast && expressions.evaluate(ast, scope);
+      let replacement;
+      if (indexed && Number.isInteger(bindings.get(indexed[2]))) {
+        replacement = `{${indexed[1]}[${bindings.get(indexed[2])}]}`;
+      } else if (branch && ast && value !== undefined) {
+        replacement = `{${branch[1]} ${Boolean(value)}}`;
+      } else if (ast?.[0] === "field" && value === null && !attribute) {
+        replacement = "";
+      } else if (ast && ["string", "boolean", "number"].includes(typeof value)) {
+        const text = String(value);
+        // Preserve Markdown in existing object fields. Treat computed and scalar string labels as text.
+        const plainString = !attribute && typeof value === "string" && ast[0] !== "field";
+        const escaped = !plainString
+          ? escapeHtml(text).replace(/[{}]/g, (character) => `&#${character.charCodeAt(0)};`)
+          : text.replace(/[!-/:-@\x5b-\x60{-~]/g, (character) => `&#${character.charCodeAt(0)};`);
+        replacement = attribute ? `"${escaped}"` : escaped;
       }
-      if (!bindings.has(alias)) return literal;
-      const item = bindings.get(alias);
-      const stringItem = typeof item === "string";
-      const scalar = stringItem || typeof item === "number" || typeof item === "boolean";
-      if (scalar ? property !== undefined : property === undefined) return literal;
-      const value = scalar ? String(item) : (item[property] ?? "");
-      // String array elements are text, including any punctuation that Markdown recognizes.
-      const escaped = stringItem && !attribute
-        ? value.replace(/[!-/:-@\x5b-\x60{-~]/g, (character) => `&#${character.charCodeAt(0)};`)
-        : escapeHtml(value).replace(/[{}]/g, (character) => `&#${character.charCodeAt(0)};`);
-      return attribute ? `${attribute}="${escaped}"` : escaped;
-    });
+      if (replacement !== undefined) {
+        output += source.slice(cursor, offset) + replacement;
+        cursor = end;
+      }
+      offset = end - 1;
+    }
+    return output + source.slice(cursor);
   }
 
   function expandEachDirectives(markup, context) {
@@ -355,11 +355,10 @@
         const header = markup.slice(directive.start + 6, directive.end - 1).trim();
         const match = header.match(new RegExp(String.raw`^([\s\S]+)\s+as\s+(${IDENTIFIER})(?:\s*,\s*(${IDENTIFIER}))?$`));
         const source = match?.[1].trim();
-        let collection = source?.startsWith("[") ? parseLiteralArray(source) : context.collections[source];
-        const filter = !collection && expressions?.parse(source);
-        const predicate = filter?.[0] === "call" && filter[1] === "filter" && filter[2][0] === "name" && filter[3][0]?.[0] === "predicate" ? filter[3][0] : null;
-        if (predicate) collection = context.collections[filter[2][1]];
-        stack.push({ start: directive.start, bodyStart: directive.end, alias: match?.[2], index: match?.[3], collection, predicate, children: [] });
+        const ast = expressions?.parse(source);
+        const literal = source?.startsWith("[") ? parseLiteralArray(source) : null;
+        const predicate = ast?.[0] === "call" && ast[1] === "filter" && ast[2][0] === "name" && ast[3][0]?.[0] === "predicate" ? ast[3][0] : null;
+        stack.push({ start: directive.start, bodyStart: directive.end, alias: match?.[2], index: match?.[3], source, ast, literal, predicate, children: [] });
       } else if (directive.kind === "/" && stack.length > 1) {
         const loop = stack.pop();
         loop.bodyEnd = directive.start;
@@ -378,10 +377,12 @@
       }
       for (const loop of loops) {
         append(interpolateEachText(markup.slice(start, loop.start), bindings, start, codeRanges));
-        if (!Array.isArray(loop.collection) || depth === MAX_EACH_DEPTH) {
+        const collection = loop.predicate ? context.collections[loop.ast[2][1]]
+          : loop.literal ?? (loop.ast ? expressions.evaluate(loop.ast, { ...context.collections, ...Object.fromEntries(bindings) }) : context.collections[loop.source]);
+        if (!Array.isArray(collection) || collection.length > MAX_EACH_ITEMS || depth === MAX_EACH_DEPTH) {
           append(markup.slice(loop.start, loop.end));
         } else {
-          for (const [index, item] of loop.collection.entries()) {
+          for (const [index, item] of collection.entries()) {
             if (remainingLength < 0) break;
             const scope = new Map(bindings).set(loop.alias, item);
             if (loop.index) scope.set(loop.index, index);
@@ -1040,7 +1041,16 @@
     );
   }
 
-  function renderBoxStyles(attrs, checklistPercent) {
+  function hexColor(value) {
+    const color = normalizeAttributeValue(value);
+    return /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/.test(color) ? color : "";
+  }
+
+  function styleAttribute(styles) {
+    return styles.length ? ` style="${styles.join(";")}"` : "";
+  }
+
+  function renderBoxStyles(attrs, checklistPercent, borderStyles) {
     const styles = [];
     for (const property of ["width", "height"]) {
       if (property === "width" && checklistPercent !== undefined) {
@@ -1054,11 +1064,21 @@
       styles.push(`${property}:${size}${unit.toLowerCase() || "px"}`);
     }
 
-    const color = normalizeAttributeValue(attrs.background);
-    if (/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/.test(color)) {
-      styles.push(`background-color:${color}`);
-    }
-    return styles.length ? ` style="${styles.join(";")}"` : "";
+    const color = hexColor(attrs.background);
+    if (color) styles.push(`background-color:${color}`);
+    return styles.concat(borderStyles);
+  }
+
+  function renderBorderStyles(value) {
+    const raw = String(value ?? "").trim();
+    const ast = raw.startsWith("{") && expressions?.parse(raw);
+    const border = ast && expressions.evaluate(ast, {});
+    if (!border || typeof border !== "object" || Array.isArray(border)) return [];
+    const styles = [];
+    if (typeof border.size === "number" && border.size >= 0) styles.push(`border-width:${border.size}px`);
+    const color = hexColor(border.color);
+    if (color) styles.push(`border-color:${color}`);
+    return styles;
   }
 
   function renderIcon(node) {
@@ -1071,7 +1091,9 @@
       classes.push("cgo-rich-icon-inline");
     }
 
-    return `<span class="${classes.join(" ")}" aria-hidden="true" data-icon="${iconName}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[iconName]}</svg></span>`;
+    const color = hexColor(node.attrs.color);
+    const style = color ? styleAttribute([`color:${color}`]) : "";
+    return `<span class="${classes.join(" ")}" aria-hidden="true" data-icon="${iconName}"${style}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[iconName]}</svg></span>`;
   }
 
   function getStateValues({ context, radioValues }, stateName) {
@@ -1328,6 +1350,8 @@
     }
     const context = { ...renderContext, locals: { ...renderContext.locals, ...binding.locals } };
     const condition = dynamicBinding(binding.ast, context, "hidden");
+    const constant = readDynamic(condition, { values: {} });
+    if (constant !== undefined) return constant ? renderChildren(node, context, parentTag) : "";
     if (parentTag === "table") {
       const rowConditions = [...(context.rowConditions || []), condition];
       return renderChildren(node, { ...context, rowConditions }, parentTag);
@@ -1549,16 +1573,18 @@
 
     const classes = [`cgo-rich-${node.tag}`];
     addColorClass(classes, node.attrs.color);
-    let style = "";
+    const color = hexColor(node.attrs.color);
+    const styles = color ? [`color:${color}`] : [];
     let binding = "";
 
     if (node.tag === "box" || node.tag === "card") {
       const border = normalizeAttributeValue(node.attrs.border);
+      const borderStyles = renderBorderStyles(node.attrs.border);
       if (node.tag === "card") {
         classes.push("cgo-rich-box");
         renderContext = { ...renderContext, inCard: true };
       }
-      if (node.tag === "card" || border === true || border === "true" || border === "1") {
+      if (node.tag === "card" || border === true || border === "true" || border === "1" || borderStyles.length) {
         classes.push("cgo-rich-has-border");
       }
       addEnumClass(classes, "cgo-rich-radius", node.attrs.radius, ["sm", "md", "lg", "xl", "full"]);
@@ -1577,7 +1603,7 @@
         binding = ` data-cgo-rich-checklist-progress="${escapeHtml(state)}" data-cgo-rich-checklist-total="${checklist.total}"`;
         percent = checklist.total ? checklist.checked / checklist.total * 100 : 0;
       }
-      style = renderBoxStyles(node.attrs, percent);
+      styles.push(...renderBoxStyles(node.attrs, percent, borderStyles));
     }
 
     if (node.tag === "row") {
@@ -1594,7 +1620,7 @@
     }
 
     const inlineTag = node.tag === "text" || node.tag === "badge";
-    return `<${inlineTag ? "span" : "div"} class="${classes.join(" ")}"${style}${binding}>${renderChildren(node, renderContext, node.tag)}</${inlineTag ? "span" : "div"}>`;
+    return `<${inlineTag ? "span" : "div"} class="${classes.join(" ")}"${styleAttribute(styles)}${binding}>${renderChildren(node, renderContext, node.tag)}</${inlineTag ? "span" : "div"}>`;
   }
 
   function renderBlock(ast, renderMarkdown, options = {}) {
