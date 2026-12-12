@@ -3,6 +3,7 @@
 
   const UNARY = new Set(["!", "+", "-"]);
   const PRECEDENCE = { "||": 1, "&&": 2, "===": 3, "!==": 3, "+": 4, "-": 4, "*": 5, "/": 5 };
+  const MAX_TEXT_LENGTH = 100000;
 
   function parse(source) {
     const input = String(source || "").trim();
@@ -38,6 +39,11 @@
     }
     function primary() {
       if (take("(")) {
+        const [first, comma, second, close, arrow] = tokens.slice(cursor, cursor + 5);
+        if (first?.name && comma?.symbol === "," && second?.name && close?.symbol === ")" && arrow?.symbol === "=>") {
+          cursor += 5;
+          return ["indexed-predicate", first.name, second.name, expression()];
+        }
         const value = expression();
         expect(")");
         return value;
@@ -67,6 +73,11 @@
       if (token?.name === "true") return ["literal", true];
       if (token?.name === "false") return ["literal", false];
       if (token?.name === "null") return ["literal", null];
+      if (token?.name === "Number" && take("(")) {
+        const value = expression();
+        expect(")");
+        return ["number", value];
+      }
       if (token?.name) return ["name", token.name];
       throw new Error("Expected value");
     }
@@ -78,12 +89,19 @@
         return ["unary", operator, operand()];
       }
       let value = primary();
-      while (take(".")) {
-        const name = tokens[cursor++]?.name;
-        if (!name) throw new Error("Expected property");
-        value = take("(") ? ["call", name, value, list(")", expression)] : ["field", name, value];
+      while (true) {
+        if (take(".")) {
+          const name = tokens[cursor++]?.name;
+          if (!name) throw new Error("Expected property");
+          value = take("(") ? ["call", name, value, list(")", expression)] : ["field", name, value];
+        } else if (take("[")) {
+          const key = expression();
+          expect("]");
+          value = ["index", key, value];
+        } else {
+          return value;
+        }
       }
-      return value;
     }
 
     function expression(minimum = 0) {
@@ -115,6 +133,11 @@
 
   function evaluate(ast, values) {
     let budget = 16000;
+    function joinText(parts, separator) {
+      const length = parts.reduce((total, part) => total + part.length, Math.max(0, parts.length - 1) * separator.length);
+      if (length > MAX_TEXT_LENGTH) throw new Error("Expression text limit exceeded");
+      return parts.join(separator);
+    }
     function read(node, scope) {
       if (--budget <= 0) throw new Error("Expression limit exceeded");
       const [kind, a, b, c] = node;
@@ -123,12 +146,18 @@
         if (!Object.hasOwn(scope, a)) throw new Error("Unknown value");
         return scope[a];
       }
-      if (kind === "field") {
+      if (kind === "field" || kind === "index") {
         const value = read(b, scope);
-        if (value == null || !Object.hasOwn(Object(value), a)) throw new Error("Unknown property");
-        return value[a];
+        const key = kind === "field" ? a : read(a, scope);
+        if (value == null || (typeof key !== "string" && !Number.isSafeInteger(key)) || !Object.hasOwn(Object(value), key)) throw new Error("Unknown property");
+        return value[key];
       }
-      if (kind === "template") return a.map((part) => String(read(part, scope))).join("");
+      if (kind === "number") {
+        const value = read(a, scope);
+        if (typeof value !== "number" && typeof value !== "string") throw new Error("Expected numeric value");
+        return Number(value);
+      }
+      if (kind === "template") return joinText(a.map((part) => String(read(part, scope))), "");
       if (kind === "array") return a.map((item) => read(item, scope));
       if (kind === "choose") return read(read(a, scope) ? b : c, scope);
       if (kind === "object") {
@@ -154,6 +183,8 @@
         const right = read(c, scope);
         if (a === "===") return left === right;
         if (a === "!==") return left !== right;
+        if (a === "+" && (typeof left === "string" || typeof right === "string") &&
+            [left, right].every((value) => ["string", "number", "boolean"].includes(typeof value))) return joinText([String(left), String(right)], "");
         if (typeof left !== "number" || typeof right !== "number") throw new Error("Expected numbers");
         if (a === "+") return left + right;
         if (a === "-") return left - right;
@@ -167,6 +198,8 @@
           return JSON.stringify(read(c[0], scope), null, spaces);
         }
         const target = read(b, scope);
+        if (a === "toUpperCase" && typeof target === "string" && !c.length) return target.toUpperCase();
+        if (a === "toLocaleString" && Number.isFinite(target) && !c.length) return target.toLocaleString();
         if (a === "toFixed" && typeof target === "number" && c.length === 1) {
           const digits = read(c[0], scope);
           if (Number.isInteger(digits) && digits >= 0 && digits <= 10) return target.toFixed(digits);
@@ -174,6 +207,16 @@
         if (a === "filter" && Array.isArray(target) && target.length <= 100 && c.length === 1 && c[0][0] === "predicate") {
           const [, name, condition] = c[0];
           return target.filter((item) => read(condition, { ...scope, [name]: item }));
+        }
+        if (a === "map" && Array.isArray(target) && target.length <= 100 && c.length === 1) {
+          const [kind, name, indexOrBody, indexedBody] = c[0];
+          if (kind === "predicate") return target.map((item) => read(indexOrBody, { ...scope, [name]: item }));
+          if (kind === "indexed-predicate") return target.map((item, index) => read(indexedBody, { ...scope, [name]: item, [indexOrBody]: index }));
+        }
+        if (a === "join" && Array.isArray(target) && target.length <= 100 && c.length === 1 &&
+            target.every((value) => ["string", "number", "boolean"].includes(typeof value))) {
+          const separator = read(c[0], scope);
+          if (typeof separator === "string") return joinText(target.map(String), separator);
         }
       }
       throw new Error("Unsupported expression");
@@ -187,5 +230,15 @@
     }
   }
 
-  globalThis.CGORichExpressions = Object.freeze({ parse, evaluate });
+  function updateDerived(values, derived) {
+    for (const [name] of derived) delete values[name];
+    for (const [name, ast] of derived) {
+      const value = evaluate(ast, values);
+      if (["string", "number", "boolean"].includes(typeof value)) {
+        Object.defineProperty(values, name, { value, configurable: true, enumerable: true, writable: true });
+      }
+    }
+  }
+
+  globalThis.CGORichExpressions = Object.freeze({ parse, evaluate, updateDerived });
 })();

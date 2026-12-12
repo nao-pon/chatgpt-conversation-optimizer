@@ -89,6 +89,13 @@
       <path d="M12 7v5l3 2"/>`,
     check: `<path d="m5 12 4 4L19 6"/>`,
     "circle-dot": `<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2" fill="currentColor"/>`,
+    circle: `<circle cx="12" cy="12" r="9"/>`,
+    "circle-help": `<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6c-1.5.8-1.5 1.4-1.5 2.4m0 3h.01"/>`,
+    monitor: `<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/>`,
+    lock: `<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>`,
+    "lock-open": `<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2m-3.5 9v3"/>`,
+    database: `<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>`,
+    "shield-check": `<path d="M12 22s8-4 8-11V6l-8-3-8 3v5c0 7 8 11 8 11Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>`,
     cpu: `
       <rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx="1"/>
       <path d="M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>`,
@@ -255,7 +262,21 @@
       return true;
     }
 
-    return parseCollectionDeclaration(declaration, context);
+    const matrix = declaration.match(new RegExp(String.raw`^const\s+\[\s*(${IDENTIFIER})\s*,\s*(${IDENTIFIER})\s*\]\s*=\s*(?:DIL\.)?useState\s*\(\s*Array\.from\s*\(\s*\{\s*length\s*:\s*(\d+)\s*\}\s*,\s*\(\s*\)\s*=>\s*(\[[^\]]*\])\s*\)\s*\)\s*;?$`));
+    if (matrix) {
+      const [, name, setter, rows, contents] = matrix;
+      const row = parseLiteralArray(contents);
+      if (!row?.length || !row.every((item) => typeof item === "string") || Number(rows) * row.length > MAX_NODES) return false;
+      context.states[name] = { setter, value: Array.from({ length: Number(rows) }, () => row.slice()) };
+      return true;
+    }
+
+    if (parseCollectionDeclaration(declaration, context)) return true;
+    const computed = declaration.match(new RegExp(String.raw`^const\s+(${IDENTIFIER})\s*=\s*([\s\S]+?)\s*;?$`));
+    const ast = computed && expressions?.parse(computed[2]);
+    if (!ast) return false;
+    context.derived[computed[1]] = ast;
+    return true;
   }
 
   function extractBodyContext(source, directives, excludedRanges = []) {
@@ -263,6 +284,7 @@
       states: Object.create(null),
       collections: Object.create(null),
       checklistAliases: Object.create(null),
+      derived: Object.create(null),
     };
     let output = "";
     let cursor = 0;
@@ -294,7 +316,7 @@
     return directives;
   }
 
-  function interpolateEachText(source, bindings, start, codeRanges) {
+  function interpolateEachText(source, bindings, start, codeRanges, references) {
     if (!bindings.size) return source;
     const scope = Object.fromEntries(bindings);
     const tags = /<[a-z][\w-]*(?=[\s/>])/gi;
@@ -305,9 +327,13 @@
       if (isInsideRange(start + offset, codeRanges)) continue;
       const end = findDirectiveEnd(source, offset);
       if (end < 0) continue;
-      const expression = source.slice(offset + 1, end - 1).trim();
+      const original = source.slice(offset + 1, end - 1).trim();
+      const expression = original.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|(?<![\w$.])([a-zA-Z_$][\w$]*)\s*\.\s*([a-zA-Z_$][\w$]*)|\[\s*([a-zA-Z_$][\w$]*)\s*\]/g,
+        (whole, alias, member, index) => {
+          if (index && Number.isInteger(bindings.get(index))) return `[${bindings.get(index)}]`;
+          return alias ? references.get(bindings.get(alias))?.[member] ?? whole : whole;
+        });
       const branch = expression.match(/^(#if|:else\s+if)\s+([\s\S]+)$/);
-      const indexed = expression.match(/^([a-zA-Z_$][\w$]*)\[\s*([a-zA-Z_$][\w$]*)\s*\]$/);
       let prefix = offset - 1;
       while (prefix >= cursor && /\s/.test(source[prefix])) prefix -= 1;
       let tagEnd;
@@ -322,9 +348,7 @@
       const ast = expressions?.parse(branch?.[2] ?? expression);
       const value = ast && expressions.evaluate(ast, scope);
       let replacement;
-      if (indexed && Number.isInteger(bindings.get(indexed[2]))) {
-        replacement = `{${indexed[1]}[${bindings.get(indexed[2])}]}`;
-      } else if (branch && ast && value !== undefined) {
+      if (branch && ast && value !== undefined) {
         replacement = `{${branch[1]} ${Boolean(value)}}`;
       } else if (ast?.[0] === "field" && value === null && !attribute) {
         replacement = "";
@@ -337,6 +361,7 @@
           : text.replace(/[!-/:-@\x5b-\x60{-~]/g, (character) => `&#${character.charCodeAt(0)};`);
         replacement = attribute ? `"${escaped}"` : escaped;
       }
+      if (replacement === undefined && expression !== original) replacement = `{${expression}}`;
       if (replacement !== undefined) {
         output += source.slice(cursor, offset) + replacement;
         cursor = end;
@@ -344,6 +369,28 @@
       offset = end - 1;
     }
     return output + source.slice(cursor);
+  }
+
+  function resolveLoopItems(ast, scope, context, references) {
+    const evaluated = expressions.evaluate(ast, scope);
+    if (evaluated !== undefined || ast[0] !== "array" || ast[1].length > MAX_EACH_ITEMS) return evaluated;
+    const setters = new Set(Object.values(context.states).map((state) => state.setter));
+    const items = [];
+    for (const entry of ast[1]) {
+      if (entry[0] !== "object") return undefined;
+      const item = Object.create(null);
+      const aliases = Object.create(null);
+      for (const [key, value] of entry[1]) {
+        if (key === null) return undefined;
+        const resolved = expressions.evaluate(value, scope);
+        if (resolved !== undefined) item[key] = resolved;
+        else if (value[0] === "name" && (Object.hasOwn(context.states, value[1]) || setters.has(value[1]))) aliases[key] = value[1];
+        else return undefined;
+      }
+      references.set(item, aliases);
+      items.push(item);
+    }
+    return items;
   }
 
   function expandEachDirectives(markup, context) {
@@ -369,6 +416,7 @@
     if (!root.children.length) return markup;
 
     let remainingLength = MAX_BLOCK_LENGTH;
+    const references = new WeakMap();
     function expand(start, end, loops, bindings, depth) {
       let output = "";
       function append(text) {
@@ -376,9 +424,9 @@
         output += text;
       }
       for (const loop of loops) {
-        append(interpolateEachText(markup.slice(start, loop.start), bindings, start, codeRanges));
+        append(interpolateEachText(markup.slice(start, loop.start), bindings, start, codeRanges, references));
         const collection = loop.predicate ? context.collections[loop.ast[2][1]]
-          : loop.literal ?? (loop.ast ? expressions.evaluate(loop.ast, { ...context.collections, ...Object.fromEntries(bindings) }) : context.collections[loop.source]);
+          : loop.literal ?? (loop.ast ? resolveLoopItems(loop.ast, { ...context.collections, ...Object.fromEntries(bindings) }, context, references) : context.collections[loop.source]);
         if (!Array.isArray(collection) || collection.length > MAX_EACH_ITEMS || depth === MAX_EACH_DEPTH) {
           append(markup.slice(loop.start, loop.end));
         } else {
@@ -401,7 +449,7 @@
         if (remainingLength < 0) return "";
         start = loop.end;
       }
-      append(interpolateEachText(markup.slice(start, end), bindings, start, codeRanges));
+      append(interpolateEachText(markup.slice(start, end), bindings, start, codeRanges, references));
       return output;
     }
 
@@ -1000,6 +1048,7 @@
         states: Object.assign(Object.create(null), body.context.states, local.context.states),
         collections: Object.assign(Object.create(null), body.context.collections, local.context.collections),
         checklistAliases: Object.assign(Object.create(null), body.context.checklistAliases, local.context.checklistAliases),
+        derived: Object.assign(Object.create(null), body.context.derived, local.context.derived),
       };
       const expandedMarkup = expandConditions(expandEachDirectives(local.source, context));
       const ast = parseComponent(expandedMarkup);
@@ -1039,6 +1088,20 @@
       value,
       ["primary", "secondary", "success", "warning", "danger", "subtle", "info"]
     );
+  }
+
+  function dynamicColor(value, renderContext) {
+    const ast = expressions?.parse(value);
+    const binding = ast && dynamicBinding(ast, renderContext);
+    const initial = binding && readDynamic(binding, renderContext);
+    return typeof initial === "string"
+      ? { value: initial, attribute: ` data-cgo-rich-color-expression="${escapeHtml(JSON.stringify(binding))}"` }
+      : { value, attribute: "" };
+  }
+
+  function textAlignment(value) {
+    const align = normalizeAttributeValue(value);
+    return ["left", "right", "center", "start", "end"].includes(align) ? styleAttribute([`text-align:${align}`]) : "";
   }
 
   function hexColor(value) {
@@ -1081,19 +1144,34 @@
     return styles;
   }
 
-  function renderIcon(node) {
-    const requestedName = normalizeAttributeValue(node.attrs.name);
-    const iconName = Object.hasOwn(ICONS, requestedName) ? requestedName : "file";
+  function renderIcon(node, renderContext) {
     const classes = ["cgo-rich-icon"];
     addEnumClass(classes, "cgo-rich-icon-size", node.attrs.size, ["xs", "sm", "md", "lg", "xl", "2xl", "3xl"]);
-    addColorClass(classes, node.attrs.color);
+    const foreground = dynamicColor(node.attrs.color, renderContext);
+    addColorClass(classes, foreground.value);
     if (node.attrs.inline === true || normalizeAttributeValue(node.attrs.inline) === "true") {
       classes.push("cgo-rich-icon-inline");
     }
 
-    const color = hexColor(node.attrs.color);
+    const color = hexColor(foreground.value);
     const style = color ? styleAttribute([`color:${color}`]) : "";
-    return `<span class="${classes.join(" ")}" aria-hidden="true" data-icon="${iconName}"${style}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[iconName]}</svg></span>`;
+    function icon(requested, visibility = "") {
+      const name = normalizeAttributeValue(requested);
+      const known = Object.hasOwn(ICONS, name) ? name : "file";
+      return `<span class="${classes.join(" ")}" aria-hidden="true" data-icon="${known}"${style}${foreground.attribute}${visibility}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[known]}</svg></span>`;
+    }
+    function getNames(ast) {
+      if (ast[0] === "literal" && typeof ast[1] === "string") return [ast[1]];
+      return ast[0] === "choose" ? [...getNames(ast[2]), ...getNames(ast[3])] : [];
+    }
+    const ast = expressions?.parse(node.attrs.name);
+    const names = ast?.[0] === "choose" && [...new Set(getNames(ast))];
+    if (!names?.length) return icon(node.attrs.name);
+    const initial = readDynamic(dynamicBinding(ast, renderContext), renderContext);
+    return names.map((name) => {
+      const binding = dynamicBinding(["binary", "===", ast, ["literal", name]], renderContext, "hidden");
+      return icon(name, bindingAttribute(binding) + (initial === name ? "" : " hidden"));
+    }).join("");
   }
 
   function getStateValues({ context, radioValues }, stateName) {
@@ -1228,8 +1306,9 @@
     return inputId ? ` id="${inputId}"` : ` aria-label="${escapeHtml(node.attrs.label || fallback)}"`;
   }
 
-  function modelInput(state) {
-    return ` data-cgo-rich-model-input="${escapeHtml(state)}"`;
+  function modelInput(state, path = []) {
+    const indices = path.length ? ` data-cgo-rich-model-path="${path.join(",")}"` : "";
+    return ` data-cgo-rich-model-input="${escapeHtml(state)}"${indices}`;
   }
 
   function parseControlOptions(raw) {
@@ -1242,18 +1321,25 @@
   }
 
   function renderFormControl(node, renderContext) {
-    const name = String(node.attrs.value ?? "").trim();
-    const value = renderContext.context.states[name]?.value;
+    const source = String(node.attrs.value ?? "").trim();
+    const reference = source.match(/^([a-zA-Z_$][\w$]*)((?:\s*\[\s*\d+\s*\])*)$/);
+    if (!reference) return "";
+    const name = reference[1];
+    const path = [...reference[2].matchAll(/\d+/g)].map((match) => Number(match[0]));
+    const value = path.reduce((item, index) => Array.isArray(item) && Object.hasOwn(item, index) ? item[index] : undefined,
+      renderContext.context.states[name]?.value);
     if (typeof value !== "string") return "";
-    const label = boundControlLabel(node, renderContext, name);
-    const binding = modelInput(name);
+    const label = boundControlLabel(node, renderContext, source);
+    const binding = modelInput(name, path);
     const placeholder = typeof node.attrs.placeholder === "string" ? ` placeholder="${escapeHtml(node.attrs.placeholder)}"` : "";
     if (node.tag === "textarea") {
       const rows = parseNumber(node.attrs.rows);
       return `<textarea class="cgo-rich-form-control" rows="${Number.isInteger(rows) && rows > 0 && rows <= 20 ? rows : 3}"${binding}${label}${placeholder}>\n${escapeHtml(value)}</textarea>`;
     }
     if (node.tag === "input" || node.tag === "date-picker") {
-      return `<input type="${node.tag === "input" ? "text" : "date"}" class="cgo-rich-form-control" value="${escapeHtml(value)}"${binding}${label}${placeholder}>`;
+      const type = node.tag === "date-picker" ? "date" : normalizeAttributeValue(node.attrs.inputtype) === "number" ? "number" : "text";
+      const size = normalizeAttributeValue(node.attrs.size) === "sm" ? " cgo-rich-text-size-sm" : "";
+      return `<input type="${type}" class="cgo-rich-form-control${size}" value="${escapeHtml(value)}"${binding}${label}${placeholder}>`;
     }
     const options = parseControlOptions(node.attrs.options).filter((option) => typeof option?.label === "string" && typeof option.value === "string");
     if (!options.length) return "";
@@ -1477,7 +1563,7 @@
   function renderNode(node, renderContext, parentTag) {
     if (!node || node.type !== "element") return "";
 
-    if (node.tag === "icon") return renderIcon(node);
+    if (node.tag === "icon") return renderIcon(node, renderContext);
     if (node.tag === "spacer") return '<span class="cgo-rich-spacer" aria-hidden="true"></span>';
     if (node.tag === "slider") return renderSlider(node, renderContext);
     if (node.tag === "checkbox") return renderCheckbox(node, renderContext);
@@ -1538,11 +1624,12 @@
     }
 
     if (node.tag === "table-cell") {
-      return `<td${node.attrs.align === "end" ? ' class="cgo-rich-cell-end"' : ""}>${renderChildren(node, renderContext)}</td>`;
+      const style = styleAttribute(renderBoxStyles({ width: node.attrs.width }, undefined, []));
+      return `<td${node.attrs.align === "end" ? ' class="cgo-rich-cell-end"' : ""}${style}>${renderChildren(node, renderContext)}</td>`;
     }
 
     if (node.tag === "caption") {
-      return `<div class="cgo-rich-caption">${renderChildren(node, renderContext)}</div>`;
+      return `<div class="cgo-rich-caption"${textAlignment(node.attrs.textalign)}>${renderChildren(node, renderContext)}</div>`;
     }
 
     if (node.tag === "list") {
@@ -1572,8 +1659,9 @@
     }
 
     const classes = [`cgo-rich-${node.tag}`];
-    addColorClass(classes, node.attrs.color);
-    const color = hexColor(node.attrs.color);
+    const foreground = dynamicColor(node.attrs.color, renderContext);
+    addColorClass(classes, foreground.value);
+    const color = hexColor(foreground.value);
     const styles = color ? [`color:${color}`] : [];
     let binding = "";
 
@@ -1617,10 +1705,12 @@
       addEnumClass(classes, "cgo-rich-weight", node.attrs.weight, ["normal", "medium", "semibold", "bold"]);
       if ([true, "true"].includes(normalizeAttributeValue(node.attrs.tabularnums))) classes.push("cgo-rich-tabular-nums");
       if (String(node.attrs.preservewhitespace) === "true") classes.push("cgo-rich-preserve-whitespace");
+      const align = normalizeAttributeValue(node.attrs.textalign);
+      if (["left", "right", "center", "start", "end"].includes(align)) styles.push(`text-align:${align}`);
     }
 
     const inlineTag = node.tag === "text" || node.tag === "badge";
-    return `<${inlineTag ? "span" : "div"} class="${classes.join(" ")}"${styleAttribute(styles)}${binding}>${renderChildren(node, renderContext, node.tag)}</${inlineTag ? "span" : "div"}>`;
+    return `<${inlineTag ? "span" : "div"} class="${classes.join(" ")}"${styleAttribute(styles)}${foreground.attribute}${binding}>${renderChildren(node, renderContext, node.tag)}</${inlineTag ? "span" : "div"}>`;
   }
 
   function renderBlock(ast, renderMarkdown, options = {}) {
@@ -1632,6 +1722,8 @@
     for (const [name, state] of Object.entries(context.states)) {
       if (state.value !== undefined) Object.defineProperty(values, name, { value: state.value, enumerable: true, configurable: true });
     }
+    const derived = Object.entries(context.derived || {}).filter(([name]) => !Object.hasOwn(values, name));
+    expressions?.updateDerived(values, derived);
     const renderContext = {
       renderMarkdown,
       context,
@@ -1648,7 +1740,7 @@
     const html = renderNode(ast, renderContext);
     if (!html) return "";
     const model = ast.tag === "card" && expressions && Object.keys(values).length
-      ? ` data-cgo-rich-model="${escapeHtml(JSON.stringify(values))}"` : "";
+      ? ` data-cgo-rich-model="${escapeHtml(JSON.stringify(values))}"${derived.length ? ` data-cgo-rich-derived="${escapeHtml(JSON.stringify(derived))}"` : ""}` : "";
     return ast.tag === "box" || ast.tag === "card"
       ? `<div class="cgo-rich-block" data-cgo-rich-block="${renderContext.blockId}"${model}>${html}</div>`
       : html;

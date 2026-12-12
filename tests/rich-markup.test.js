@@ -6,14 +6,70 @@ const vm = require("node:vm");
 const marked = require("../vendor/marked.min.js");
 
 function loadRichMarkup() {
+  return loadRichMarkupContext().CGORichMarkup;
+}
+
+function loadRichMarkupContext() {
   const context = vm.createContext({ console });
   context.globalThis = context;
   for (const name of ["rich-expressions.js", "rich-visuals.js", "rich-markup.js"]) {
     const filePath = path.join(__dirname, "..", name);
     vm.runInContext(fs.readFileSync(filePath, "utf8"), context, { filename: filePath });
   }
-  return context.CGORichMarkup;
+  return context;
 }
+
+test("renders aliased radio controls and recomputes the derived choice", () => {
+  const { CGORichMarkup: rich, CGORichExpressions: expressions } = loadRichMarkupContext();
+  const source = [
+    '{@body const [l1,setL1]=DIL.useState("on")}',
+    '{@body const [l2,setL2]=DIL.useState("off")}',
+    '{@body const status=l1===l2?l1.toUpperCase():"MIXED"}',
+    '<card>{#each [{v:l1,set:setL1},{v:l2,set:setL2}] as slot}',
+    '<icon name={slot.v==="on"?"lock":"lock-open"} color={slot.v==="on"?"success":"secondary"}/>',
+    '<radio-group value={slot.v} onChange={slot.set}><radio value="on">On</radio><radio value="off">Off</radio></radio-group>',
+    '{/each}<title color={status==="ON"?"success":"warning"}>{status}</title>',
+    '<text>{({ON:"Both on",OFF:"Both off",MIXED:"Mixed"})[status]}</text></card>',
+  ].join("\n");
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const { blocks: [block] } = rich.extractBlocks(input);
+    const html = rich.renderBlock(block.ast, (value) => marked.parseInline(value.trim()), { context: block.context });
+    assert.equal((html.match(/type="radio"[^"]* /g) || []).length, 4);
+    assert.match(html, /data-cgo-rich-model-input="l1" checked/);
+    assert.match(html, /data-cgo-rich-model-input="l2" checked/);
+    assert.match(html, /data-icon="lock"[^>]*data-cgo-rich-expression=/);
+    assert.match(html, /cgo-rich-title cgo-rich-color-warning[^>]*data-cgo-rich-color-expression=/);
+    assert.match(html, />Mixed<\/span>/);
+    const values = { l1: "on", l2: "on" };
+    expressions.updateDerived(values, Object.entries(block.context.derived));
+    assert.equal(values.status, "ON");
+  }
+});
+
+test("renders indexed numeric fields and evaluates their difference and copy text", () => {
+  const { CGORichMarkup: rich, CGORichExpressions: expressions } = loadRichMarkupContext();
+  const difference = "(Number(values[0][0])-Number(values[1][0])).toLocaleString()";
+  const copy = String.raw`"Readings\n"+rows.map((label,i)=>label+": "+(values[i][0]||"unset")).join("\n")`;
+  const source = [
+    '{@body const rows=["A","B"]}',
+    '{@body const [values,setValues]=DIL.useState(Array.from({length:2},()=>[""," "]))}',
+    '<card><table>{#each rows as row,i}<table-row><table-cell width="37%">{row}</table-cell>',
+    '{#each [0,1] as j}<table-cell><input value={values[i][j]} inputType="number"/></table-cell>{/each}</table-row>{/each}</table>',
+    `{#if values[0][0]!==""&&values[1][0]!==""}<title>{${difference}} B</title>{/if}`,
+    `<button onClick={()=>GenUI.copy(${copy})}>Copy</button></card>`,
+  ].join("\n");
+  const { blocks: [block] } = rich.extractBlocks(source);
+  const html = rich.renderBlock(block.ast, (value) => marked.parseInline(value.trim()), { context: block.context });
+  assert.match(html, /<td style="width:37%">/);
+  for (const path of ["0,0", "0,1", "1,0", "1,1"]) {
+    assert.match(html, new RegExp(`<input type="number"[^>]+data-cgo-rich-model-path="${path}"`));
+  }
+  assert.match(html, /data-cgo-rich-expression="[^"]+" hidden>/);
+  assert.match(html, /<button[^>]+data-cgo-rich-model-copy=/);
+  const values = { rows: ["A", "B"], values: [["4000", ""], ["1250", ""]] };
+  assert.equal(expressions.evaluate(expressions.parse(difference), values), (2750).toLocaleString());
+  assert.equal(expressions.evaluate(expressions.parse(copy), values), "Readings\nA: 4000\nB: 1250");
+});
 
 function loadSafeSvg() {
   const context = vm.createContext({ console });

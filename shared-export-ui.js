@@ -672,7 +672,25 @@
     return globalThis.CGORichExpressions.evaluate(binding.ast, { ...values, ...binding.locals });
   }
 
+  function getModelSlot(input, values) {
+    const name = input.dataset.cgoRichModelInput;
+    if (!Object.hasOwn(values, name)) return null;
+    const path = input.dataset.cgoRichModelPath;
+    if (!path) return { container: values, key: name };
+    let container = values;
+    let key = name;
+    for (const index of path.split(",")) {
+      container = container[key];
+      key = Number(index);
+      if (!/^\d+$/.test(index) || !Array.isArray(container) || !Object.hasOwn(container, key)) return null;
+    }
+    return { container, key };
+  }
+
   function refreshRichModel(block, values) {
+    if (block.dataset.cgoRichDerived) {
+      globalThis.CGORichExpressions.updateDerived(values, JSON.parse(block.dataset.cgoRichDerived));
+    }
     for (const element of block.querySelectorAll("[data-cgo-rich-expression]")) {
       const binding = JSON.parse(element.dataset.cgoRichExpression);
       const value = evaluateBinding(binding, values);
@@ -680,6 +698,15 @@
       if (binding.target === "hidden") element.hidden = !value;
       else if (binding.target === "disabled") element.disabled = Boolean(value);
       else element.textContent = String(value);
+    }
+    const colors = ["primary", "secondary", "success", "warning", "danger", "subtle", "info"];
+    for (const element of block.querySelectorAll("[data-cgo-rich-color-expression]")) {
+      const value = evaluateBinding(JSON.parse(element.dataset.cgoRichColorExpression), values);
+      if (typeof value !== "string") continue;
+      const color = value.trim().toLowerCase();
+      for (const name of colors) element.classList.toggle(`cgo-rich-color-${name}`, name === color);
+      if (/^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/.test(color)) element.style.color = color;
+      else element.style.removeProperty("color");
     }
     const nonnegativeSvg = ["r", "rx", "ry", "width", "height"];
     for (const graphic of block.querySelectorAll("[data-cgo-rich-svg-bindings]")) {
@@ -695,7 +722,8 @@
       }
     }
     for (const input of block.querySelectorAll("[data-cgo-rich-model-input]")) {
-      const value = values[input.dataset.cgoRichModelInput];
+      const slot = getModelSlot(input, values);
+      const value = slot?.container[slot.key];
       if (input.type === "checkbox") input.checked = value === true;
       else if (input.type === "radio") input.checked = input.value === value;
       else if (value !== undefined && input.value !== String(value)) input.value = String(value);
@@ -711,9 +739,9 @@
     const block = input?.closest(".cgo-rich-block");
     const values = getRichModel(block);
     if (!values) return;
-    const name = input.dataset.cgoRichModelInput;
-    if (!Object.hasOwn(values, name)) return;
-    values[name] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
+    const slot = getModelSlot(input, values);
+    if (!slot) return;
+    slot.container[slot.key] = input.type === "checkbox" ? input.checked : input.type === "range" ? Number(input.value) : input.value;
     refreshRichModel(block, values);
   }
 
