@@ -79,6 +79,109 @@ function loadSafeSvg() {
   return context.CGOSafeSvg;
 }
 
+test("expands bounded index ranges and folds conditions inside SVG waveforms", () => {
+  const rich = loadRichMarkup();
+  const safeSvg = loadSafeSvg();
+  const source = [
+    '<card>{#each [0,1,2,3,4,5,6] as pattern}',
+    '<svg viewBox="0 0 320 37">',
+    '{#each Array.from({length:200},(_,i)=>i) as i}',
+    '{#if pattern===0||(pattern===2&&i<12)||(pattern===3&&i%50<25)||(pattern===4&&i<75&&i%25<10)||(pattern===5&&i<10)||(pattern===6&&i<50&&i%25<10)}',
+    '<rect x={i*1.6} y="3" width="1.7" height="20" fill="#3b82f6"/>',
+    '{:else}<rect x={i*1.6} y="23" width="1.7" height="2" fill="#64748b"/>{/if}',
+    '{/each}</svg>{/each}</card>',
+  ].join("\n");
+  const { blocks: [block] } = rich.extractBlocks(source);
+  const waveforms = block.ast.children.filter((node) => node.type === "svg");
+  assert.equal(waveforms.length, 7);
+  const expected = [200, 0, 12, 100, 30, 10, 20];
+  for (let i = 0; i < waveforms.length; i += 1) {
+    const { markup } = waveforms[i];
+    assert.equal((markup.match(/<rect /g) || []).length, 200);
+    assert.equal((markup.match(/ y="3"/g) || []).length, expected[i]);
+    assert.equal(safeSvg.hasUnresolvedTemplateSyntax(markup), false);
+  }
+  const { blocks: [large] } = rich.extractBlocks(source.replace("length:200", "length:1000"));
+  assert.match(large.ast.children.find((node) => node.type === "svg").markup, /Array\.from/);
+});
+
+test("preserves static AppBlock layout and keeps unrecognized embedded code opaque", () => {
+  const rich = loadRichMarkup();
+  const source = [
+    '{@body const [ledMode,setLedMode]=DIL.useState("locked")}',
+    '<card><AppBlock title="LED test" app_block_id="unknown-preview" bind={{ledMode}}>',
+    '<div style="position:relative;width:210px;background:#262b30;background-image:url(ignored)">Panel',
+    '<div id="led" style="position:absolute;top:54px;background:#58aaff" onclick="ignored">LED</div>',
+    '<img src="ignored.png"/><script>',
+    'var sample = "</AppBlock><card>scriptMarker</card>";',
+    '{@body const [ledMode,setLedMode]=DIL.useState("unknown")}',
+    '</script></div></AppBlock>',
+    '<radio-group value={ledMode} onChange={setLedMode}>',
+    '<radio value="locked">On</radio><radio value="unlocked">Off</radio></radio-group></card>',
+  ].join("\n");
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const { blocks } = rich.extractBlocks(input);
+    assert.equal(blocks.length, 1);
+    const [block] = blocks;
+    assert.match(block.markup, /scriptMarker/);
+    const html = rich.renderBlock(block.ast, (value) => marked.parseInline(value.trim()), { context: block.context });
+    assert.match(html, /class="cgo-rich-app-preview" role="group" aria-label="LED test"/);
+    assert.match(html, /style="position:relative;width:210px;background:#262b30">Panel/);
+    assert.match(html, /style="position:absolute;top:54px;background:#58aaff">LED/);
+    assert.match(html, /data-cgo-rich-model-input="ledMode" checked/);
+    assert.doesNotMatch(html, /data-cgo-app-indicator|<script|scriptMarker|\sonclick=|background-image|<img|\sid="led"/i);
+  }
+});
+
+test("derives AppBlock indicators from bindings, colors and timing without relying on IDs or mode names", () => {
+  const { CGORichMarkup: rich, CGORichExpressions: expressions } = loadRichMarkupContext();
+  const source = [
+    '{@body const [traffic,setTraffic]=DIL.useState("pulse")}',
+    '<card><AppBlock bind={{traffic}} title="Traffic preview">',
+    '<div id="lamp" style="width:18px;height:18px;background:#111111"></div><script>',
+    'const lamp = document.getElementById("lamp");',
+    'const boot = performance.now();',
+    'let selection = "pulse", since = boot;',
+    'globalThis.__effect?.(()=>{ selection=globalThis.__bindings?.traffic??"pulse"; since=performance.now(); });',
+    'function redraw(timestamp) {',
+    'const elapsed=timestamp-since, cycle=elapsed%1000;',
+    'const active=selection==="steady"||(selection==="pulse"&&cycle<620&&cycle%300<40)||(selection==="flash"&&elapsed<120);',
+    'lamp.style.backgroundColor=active?"#00ff80":"#102020";',
+    'lamp.style.boxShadow=active?"0 0 4px #00ff80":"none";',
+    'requestAnimationFrame(redraw);',
+    '}',
+    'requestAnimationFrame(redraw);',
+    '</script></AppBlock></card>',
+  ].join("\n");
+  const render = (source) => {
+    const { blocks: [block] } = rich.extractBlocks(source);
+    return rich.renderBlock(block.ast, (value) => marked.parseInline(value.trim()), { context: block.context });
+  };
+  const html = render(rich.normalizeChatgptUiArtifacts(source));
+  const data = html.match(/data-cgo-app-indicator="([^"]+)"/)?.[1];
+  assert.ok(data);
+  const { state, rule } = JSON.parse(data.replaceAll("&quot;", '"').replaceAll("&amp;", "&"));
+  assert.equal(state, "traffic");
+  assert.match(html, /data-cgo-indicator-on style="width:18px;height:18px;--cgo-indicator-on:#00ff80;--cgo-indicator-off:#102020/);
+  assert.doesNotMatch(html, /<script|requestAnimationFrame|document\.getElementById/);
+
+  const result = (state, elapsed) => {
+    const { on, wait } = expressions.readIndicator(rule, state, elapsed);
+    return [on, wait];
+  };
+  assert.deepEqual(result("steady", 600), [true, Infinity]);
+  assert.deepEqual(result("off", 600), [false, Infinity]);
+  assert.deepEqual(result("pulse", 20), [true, 20]);
+  assert.deepEqual(result("pulse", 50), [false, 250]);
+  assert.deepEqual(result("pulse", 610), [true, 10]);
+  assert.deepEqual(result("pulse", 620), [false, 380]);
+  assert.deepEqual(result("pulse", 1000), [true, 40]);
+  assert.deepEqual(result("flash", 100), [true, 20]);
+  assert.deepEqual(result("flash", 120), [false, Infinity]);
+  assert.doesNotMatch(render(source.replace("requestAnimationFrame(redraw);", "console.log('extra'); requestAnimationFrame(redraw);")), /data-cgo-app-indicator/);
+  assert.doesNotMatch(render(source.replace("#00ff80", "url(ignored)")), /data-cgo-app-indicator|url\(ignored\)/);
+});
+
 const SAMPLE = `実装できました！
 
 <box border radius="lg" padding={3} gap={2}>

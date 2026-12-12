@@ -2,13 +2,13 @@
   "use strict";
 
   const UNARY = new Set(["!", "+", "-"]);
-  const PRECEDENCE = { "||": 1, "&&": 2, "===": 3, "!==": 3, "+": 4, "-": 4, "*": 5, "/": 5 };
+  const PRECEDENCE = { "||": 1, "&&": 2, "===": 3, "!==": 3, "<": 4, "<=": 4, ">": 4, ">=": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6 };
   const MAX_TEXT_LENGTH = 100000;
 
   function parse(source) {
     const input = String(source || "").trim();
     if (!input || input.length > 1500) return null;
-    const lexer = /\s*(?:(\d+(?:\.\d*)?(?:e[+-]?\d+)?|\.\d+)|([a-z_$][\w$]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(`(?:\\.|[^`\\])*`)|(===|!==|&&|\|\||=>|\.\.\.|[!+*/.?():,{}\[\]-]))/iy;
+    const lexer = /\s*(?:(\d+(?:\.\d*)?(?:e[+-]?\d+)?|\.\d+)|([a-z_$][\w$]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(`(?:\\.|[^`\\])*`)|(===|!==|&&|\|\||=>|<=|>=|\.\.\.|[!+*/%<>.?():,{}\[\]-]))/iy;
     const tokens = [];
     while (lexer.lastIndex < input.length) {
       const match = lexer.exec(input);
@@ -190,6 +190,11 @@
         if (a === "-") return left - right;
         if (a === "*") return left * right;
         if (a === "/") return left / right;
+        if (a === "%") return left % right;
+        if (a === "<") return left < right;
+        if (a === "<=") return left <= right;
+        if (a === ">") return left > right;
+        if (a === ">=") return left >= right;
       }
       if (kind === "call") {
         if (a === "stringify" && b[0] === "name" && b[1] === "JSON" && c.length === 3 && read(c[1], scope) === null) {
@@ -240,5 +245,31 @@
     }
   }
 
-  globalThis.CGORichExpressions = Object.freeze({ parse, evaluate, updateDerived });
+  function readIndicator(rule, state, elapsed) {
+    const [kind, left, right] = rule;
+    if (kind === "constant") return { on: left, wait: Infinity };
+    if (kind === "state") return { on: state === left, wait: Infinity };
+    if (kind === "not") {
+      const current = readIndicator(left, state, elapsed);
+      return { on: !current.on, wait: current.wait };
+    }
+    if (kind === "before") {
+      let time = elapsed;
+      let wait = Infinity;
+      for (const period of left) {
+        time %= period;
+        wait = Math.min(wait, period - time);
+      }
+      if (right <= 0) return { on: false, wait: Infinity };
+      if (left.some((period) => right >= period)) return { on: true, wait: Infinity };
+      const on = time < right;
+      return { on, wait: on ? Math.min(wait, right - time) : wait };
+    }
+    const first = readIndicator(left, state, elapsed);
+    if (kind === "and" ? !first.on : first.on) return first;
+    const second = readIndicator(right, state, elapsed);
+    return { on: second.on, wait: Math.min(first.wait, second.wait) };
+  }
+
+  globalThis.CGORichExpressions = Object.freeze({ parse, evaluate, updateDerived, readIndicator });
 })();

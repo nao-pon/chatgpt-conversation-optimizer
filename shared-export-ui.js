@@ -660,6 +660,8 @@
   }
 
   const models = new WeakMap();
+  const appIndicators = new WeakMap();
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 
   function getRichModel(block) {
     if (!block?.dataset.cgoRichModel || !globalThis.CGORichExpressions) return null;
@@ -687,6 +689,31 @@
     return { container, key };
   }
 
+  function refreshAppIndicators(block, values, restart = false) {
+    for (const element of block.querySelectorAll("[data-cgo-app-indicator]")) {
+      let indicator = appIndicators.get(element);
+      if (!indicator) {
+        indicator = { spec: JSON.parse(element.dataset.cgoAppIndicator) };
+        appIndicators.set(element, indicator);
+      }
+      const state = values[indicator.spec.state];
+      if (typeof state !== "string" || (!restart && indicator.state === state)) continue;
+      clearTimeout(indicator.timer);
+      indicator.state = state;
+      const start = performance.now();
+      function tick() {
+        if (!element.isConnected) return;
+        const elapsed = reducedMotion?.matches ? 0 : performance.now() - start;
+        const result = globalThis.CGORichExpressions.readIndicator(indicator.spec.rule, state, elapsed);
+        element.toggleAttribute("data-cgo-indicator-on", result.on);
+        if (!reducedMotion?.matches && Number.isFinite(result.wait)) {
+          indicator.timer = setTimeout(tick, Math.max(16, Math.ceil(result.wait)));
+        }
+      }
+      tick();
+    }
+  }
+
   function refreshRichModel(block, values) {
     if (block.dataset.cgoRichDerived) {
       globalThis.CGORichExpressions.updateDerived(values, JSON.parse(block.dataset.cgoRichDerived));
@@ -699,7 +726,8 @@
       else if (binding.target === "disabled") element.disabled = Boolean(value);
       else element.textContent = String(value);
     }
-    const colors = ["primary", "secondary", "success", "warning", "danger", "subtle", "info"];
+    refreshAppIndicators(block, values);
+    const colors = ["primary", "secondary", "tertiary", "success", "warning", "danger", "subtle", "info"];
     for (const element of block.querySelectorAll("[data-cgo-rich-color-expression]")) {
       const value = evaluateBinding(JSON.parse(element.dataset.cgoRichColorExpression), values);
       if (typeof value !== "string") continue;
@@ -749,6 +777,14 @@
     for (const input of document.querySelectorAll(".cgo-rich-radio input:checked[data-cgo-rich-state-input], .cgo-rich-slider[data-cgo-rich-state-input]")) {
       syncRichMarkupState(input);
     }
+    function initIndicators() {
+      for (const block of document.querySelectorAll(".cgo-rich-block:has([data-cgo-app-indicator])")) {
+        const values = getRichModel(block);
+        if (values) refreshAppIndicators(block, values, true);
+      }
+    }
+    initIndicators();
+    reducedMotion?.addEventListener("change", initIndicators);
   }
 
   /**

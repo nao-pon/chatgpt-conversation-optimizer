@@ -8,6 +8,169 @@
     return String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
   }
 
+  const APP_LENGTH = /^(?:0|\d{1,3}(?:\.\d{1,2})?px|\d{1,2}%|100%)$/;
+  const APP_COLOR = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
+  const SHADOW = String.raw`(?:inset\s+)?(?:0|-?\d{1,3}px)\s+(?:0|-?\d{1,3}px)\s+\d{1,3}px\s+#[\da-f]{3,8}`;
+  const APP_SHADOW = new RegExp(`^(?:none|${SHADOW}(?:\\s*,\\s*${SHADOW}){0,2})$`, "i");
+  const APP_STYLE = {
+    display: /^(?:block|flex|inline-block)$/,
+    "align-items": /^(?:start|center|end|stretch)$/,
+    "justify-content": /^(?:start|center|end|space-between)$/,
+    "min-height": APP_LENGTH,
+    height: APP_LENGTH,
+    width: APP_LENGTH,
+    "border-radius": APP_LENGTH,
+    background: APP_COLOR,
+    "background-color": APP_COLOR,
+    color: APP_COLOR,
+    border: /^\d{1,2}px solid #[\da-f]{3,8}$/i,
+    "box-shadow": APP_SHADOW,
+    position: /^(?:absolute|relative)$/,
+    top: APP_LENGTH,
+    left: APP_LENGTH,
+    right: APP_LENGTH,
+    bottom: APP_LENGTH,
+    "text-align": /^(?:left|center|right|start|end)$/,
+    "font-weight": /^(?:normal|bold|[1-9]00)$/,
+    "letter-spacing": APP_LENGTH,
+    font: /^(?:[1-5]\d|60)px system-ui$/,
+  };
+
+  function appStyle(raw, indicator) {
+    const declarations = [];
+    for (const part of raw.split(";")) {
+      const declaration = part.match(/^\s*([a-z-]+)\s*:\s*(.*?)\s*$/);
+      if (!declaration) continue;
+      const [, name, value] = declaration;
+      if (!Object.hasOwn(APP_STYLE, name) || !APP_STYLE[name].test(value)) continue;
+      if (indicator && ["background", "background-color"].includes(name)) continue;
+      if (indicator?.shadow && name === "box-shadow") continue;
+      declarations.push(`${name}:${value}`);
+    }
+    if (indicator) {
+      declarations.push(`--cgo-indicator-on:${indicator.on}`, `--cgo-indicator-off:${indicator.off}`);
+      if (indicator.shadow) declarations.push(`--cgo-indicator-shadow-on:${indicator.shadow[0]}`, `--cgo-indicator-shadow-off:${indicator.shadow[1]}`);
+    }
+    return declarations.length ? ` style="${escape(declarations.join(";"))}"` : "";
+  }
+
+  const APP_ID = String.raw`[a-zA-Z_$][\w$]*`;
+  const APP_STRING = String.raw`(?:"[^"\\\r\n]*"|'[^'\\\r\n]*')`;
+
+  // Recognize the complete indicator shape. Only a bounded declarative rule and
+  // two style presets are produced. Unrecognized scripts preserve the static preview.
+  const INDICATOR_SCRIPT = new RegExp([
+    String.raw`^\s*const\s+(?<indicator>${APP_ID})\s*=\s*document\.getElementById\(\s*(?<element>${APP_STRING})\s*\)\s*;`,
+    String.raw`const\s+(?<start>${APP_ID})\s*=\s*performance\.now\(\s*\)\s*;`,
+    String.raw`let\s+(?<mode>${APP_ID})\s*=\s*${APP_STRING}\s*,\s*(?<epoch>${APP_ID})\s*=\s*\k<start>\s*;`,
+    String.raw`globalThis\.__effect\?\.\(\s*\(\s*\)\s*=>\s*\{\s*\k<mode>\s*=\s*globalThis\.__bindings\?\.(?<state>${APP_ID})\s*\?\?\s*${APP_STRING}\s*;`,
+    String.raw`\k<epoch>\s*=\s*performance\.now\(\s*\)\s*;\s*\}\s*\)\s*;`,
+    String.raw`function\s+(?<render>${APP_ID})\s*\(\s*(?<now>${APP_ID})\s*\)\s*\{`,
+    String.raw`const\s+(?<elapsed>${APP_ID})\s*=\s*\k<now>\s*-\s*\k<epoch>(?<clocks>(?:\s*,\s*${APP_ID}\s*=\s*${APP_ID}\s*%\s*\d+)*)\s*;`,
+    String.raw`const\s+(?<active>${APP_ID})\s*=\s*(?<condition>[^;]+);`,
+    String.raw`\k<indicator>\.style\.background(?:Color)?\s*=\s*\k<active>\s*\?\s*(?<on>${APP_STRING})\s*:\s*(?<off>${APP_STRING})\s*;`,
+    String.raw`(?:\k<indicator>\.style\.boxShadow\s*=\s*\k<active>\s*\?\s*(?<onShadow>${APP_STRING})\s*:\s*(?<offShadow>${APP_STRING})\s*;\s*)?requestAnimationFrame\(\s*\k<render>\s*\)\s*;`,
+    String.raw`\}\s*requestAnimationFrame\(\s*\k<render>\s*\)\s*;\s*$`,
+  ].join("\\s*"));
+
+  function indicatorRule(ast, mode, clocks) {
+    function periods(node) {
+      if (node[0] === "name") return clocks.get(node[1]);
+      if (node[0] !== "binary" || node[1] !== "%") return undefined;
+      const base = periods(node[2]);
+      const [kind, period] = node[3];
+      if (base && kind === "literal" && Number.isInteger(period) && period >= 16 && period <= 60000) return [...base, period];
+    }
+    if (ast[0] === "literal" && typeof ast[1] === "boolean") return ["constant", ast[1]];
+    if (ast[0] === "unary" && ast[1] === "!") {
+      const rule = indicatorRule(ast[2], mode, clocks);
+      return rule && ["not", rule];
+    }
+    if (ast[0] !== "binary") return null;
+    const [, operator, lhs, rhs] = ast;
+    if (["&&", "||"].includes(operator)) {
+      const left = indicatorRule(lhs, mode, clocks);
+      const right = indicatorRule(rhs, mode, clocks);
+      return left && right && [operator === "&&" ? "and" : "or", left, right];
+    }
+    if (["===", "!=="].includes(operator)) {
+      const [name, value] = lhs[0] === "name" ? [lhs, rhs] : [rhs, lhs];
+      if (name[0] !== "name" || name[1] !== mode || value[0] !== "literal" || typeof value[1] !== "string") return null;
+      const rule = ["state", value[1]];
+      return operator === "===" ? rule : ["not", rule];
+    }
+    if (operator === "<" && rhs[0] === "literal" && Number.isInteger(rhs[1]) && rhs[1] <= 60000) {
+      const clock = periods(lhs);
+      if (clock) return ["before", clock, rhs[1]];
+    }
+    return null;
+  }
+
+  function compileIndicator(script, binding) {
+    const api = globalThis.CGORichExpressions;
+    if (!api || !binding || script.length > 8000) return null;
+    const match = script.match(INDICATOR_SCRIPT)?.groups;
+    if (!match || match.state !== binding.name) return null;
+    const clocks = new Map([[match.elapsed, []]]);
+    for (const [, name, base, value] of match.clocks.matchAll(new RegExp(String.raw`,\s*(${APP_ID})\s*=\s*(${APP_ID})\s*%\s*(\d+)`, "g"))) {
+      const period = Number(value);
+      if (clocks.has(name) || !clocks.has(base) || period < 16 || period > 60000 || clocks.size >= 8) return null;
+      clocks.set(name, [...clocks.get(base), period]);
+    }
+    const ast = api.parse(match.condition);
+    const rule = ast && indicatorRule(ast, match.mode, clocks);
+    const on = match.on.slice(1, -1);
+    const off = match.off.slice(1, -1);
+    const shadow = match.onShadow ? [match.onShadow.slice(1, -1), match.offShadow.slice(1, -1)] : null;
+    if (!rule || !APP_COLOR.test(on) || !APP_COLOR.test(off) || shadow?.some((value) => !APP_SHADOW.test(value))) return null;
+    return { id: match.element.slice(1, -1), state: binding.name, rule, on, off, shadow };
+  }
+
+  function appPreview(source, title, binding) {
+    // Rebuild only the small set of layout elements. The original attributes,
+    // scripts, and stylesheets never enter the rendered document.
+    const scripts = [];
+    const markup = source.replace(/<!--[^]*?(?:-->|$)|<(script|style)(?=[\s>])((?:[^<>"']|"[^"]*"|'[^']*')*)>([^]*?)(?:<\/\1\s*>|$)/gi, (_whole, tag, attrs, body) => {
+      if (tag?.toLowerCase() === "script") scripts.push(attrs.trim() ? "" : body);
+      return "";
+    });
+    const indicator = scripts.length === 1 && compileIndicator(scripts[0], binding);
+    const tags = /<(?:[^<>"']|"[^"]*"|'[^']*')*>/g;
+    const stack = [];
+    let output = "";
+    let cursor = 0;
+    let usedIndicator = false;
+    for (const match of markup.matchAll(tags)) {
+      output += escape(markup.slice(cursor, match.index));
+      cursor = match.index + match[0].length;
+      const tag = match[0].match(/^<(\/?)(div|span)(?=[\s/>])/i);
+      if (!tag) continue;
+      const name = tag[2].toLowerCase();
+      if (tag[1]) {
+        if (stack.at(-1) === name) output += `</${stack.pop()}>`;
+        continue;
+      }
+      const attrs = Object.create(null);
+      for (const [, attr, doubleQuoted, singleQuoted] of match[0].slice(tag[0].length, -1).matchAll(/([a-z][\w:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s>]+))?/gi)) {
+        if (doubleQuoted !== undefined || singleQuoted !== undefined) attrs[attr.toLowerCase()] = doubleQuoted ?? singleQuoted;
+      }
+      const animated = indicator && !usedIndicator && attrs.id === indicator.id ? indicator : null;
+      let data = "";
+      if (animated) {
+        usedIndicator = true;
+        const spec = { state: indicator.state, rule: indicator.rule };
+        const initial = globalThis.CGORichExpressions.readIndicator(indicator.rule, binding.value, 0);
+        data = ` class="cgo-rich-app-indicator" data-cgo-app-indicator="${escape(JSON.stringify(spec))}"${initial.on ? " data-cgo-indicator-on" : ""}`;
+      }
+      output += `<${name}${data}${appStyle(attrs.style || "", animated)}>`;
+      stack.push(name);
+    }
+    output += escape(markup.slice(cursor));
+    while (stack.length) output += `</${stack.pop()}>`;
+    const label = title ? ` role="group" aria-label="${escape(title)}"` : "";
+    return `<div class="cgo-rich-app-preview"${label}>${output.trim() || escape(title || "")}</div>`;
+  }
+
   function math(source, block, placeholders = []) {
     const input = String(source).slice(0, 1500);
     const tokens = input.match(/\uE120\d+\uE121|\\(?:[a-zA-Z]+|.)|\d+(?:\.\d+)?|[^\s]/gu) || [];
@@ -138,5 +301,5 @@
     return output;
   }
 
-  globalThis.CGORichVisuals = Object.freeze({ math, chart });
+  globalThis.CGORichVisuals = Object.freeze({ math, chart, appPreview });
 })();

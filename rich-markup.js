@@ -22,6 +22,7 @@
     "popover",
     "popover-trigger",
     "popover-content",
+    "appblock",
     "cgo-condition",
     "input",
     "textarea",
@@ -66,9 +67,11 @@
   ].join(""));
   const NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
   const MAX_BLOCK_LENGTH = 100000;
+  const MAX_EXPANDED_BLOCK_LENGTH = 500000;
   const MAX_NODES = 240;
   const MAX_DEPTH = 16;
   const MAX_EACH_ITEMS = 50;
+  const MAX_RANGE_ITEMS = 256;
   const MAX_EACH_DEPTH = 6;
   let renderedBlockSequence = 0;
 
@@ -96,6 +99,7 @@
     "lock-open": `<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2m-3.5 9v3"/>`,
     database: `<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>`,
     "shield-check": `<path d="M12 22s8-4 8-11V6l-8-3-8 3v5c0 7 8 11 8 11Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/>`,
+    "key-round": `<circle cx="8" cy="15" r="5"/><path d="m11.5 11.5 7-7 2 2-2 2 2 2-2 2-2-2-3 3"/>`,
     cpu: `
       <rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx="1"/>
       <path d="M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>`,
@@ -393,6 +397,12 @@
     return items;
   }
 
+  function parseEachRange(source) {
+    const match = source?.match(/^Array\.from\s*\(\s*\{\s*length\s*:\s*(\d+)\s*\}\s*,\s*\(\s*[a-zA-Z_$][\w$]*\s*,\s*([a-zA-Z_$][\w$]*)\s*\)\s*=>\s*\2\s*\)$/);
+    const length = Number(match?.[1]);
+    return length <= MAX_RANGE_ITEMS ? Array.from({ length }, (_item, index) => index) : null;
+  }
+
   function expandEachDirectives(markup, context) {
     const { codeRanges, directives } = scanUiSyntax(markup);
     const root = { children: [] };
@@ -404,8 +414,9 @@
         const source = match?.[1].trim();
         const ast = expressions?.parse(source);
         const literal = source?.startsWith("[") ? parseLiteralArray(source) : null;
+        const range = parseEachRange(source);
         const predicate = ast?.[0] === "call" && ast[1] === "filter" && ast[2][0] === "name" && ast[3][0]?.[0] === "predicate" ? ast[3][0] : null;
-        stack.push({ start: directive.start, bodyStart: directive.end, alias: match?.[2], index: match?.[3], source, ast, literal, predicate, children: [] });
+        stack.push({ start: directive.start, bodyStart: directive.end, alias: match?.[2], index: match?.[3], source, ast, literal, range, predicate, children: [] });
       } else if (directive.kind === "/" && stack.length > 1) {
         const loop = stack.pop();
         loop.bodyEnd = directive.start;
@@ -415,7 +426,7 @@
     }
     if (!root.children.length) return markup;
 
-    let remainingLength = MAX_BLOCK_LENGTH;
+    let remainingLength = MAX_EXPANDED_BLOCK_LENGTH;
     const references = new WeakMap();
     function expand(start, end, loops, bindings, depth) {
       let output = "";
@@ -425,9 +436,9 @@
       }
       for (const loop of loops) {
         append(interpolateEachText(markup.slice(start, loop.start), bindings, start, codeRanges, references));
-        const collection = loop.predicate ? context.collections[loop.ast[2][1]]
-          : loop.literal ?? (loop.ast ? resolveLoopItems(loop.ast, { ...context.collections, ...Object.fromEntries(bindings) }, context, references) : context.collections[loop.source]);
-        if (!Array.isArray(collection) || collection.length > MAX_EACH_ITEMS || depth === MAX_EACH_DEPTH) {
+        const collection = loop.range ?? loop.literal ?? (loop.predicate ? context.collections[loop.ast[2][1]]
+          : loop.ast ? resolveLoopItems(loop.ast, { ...context.collections, ...Object.fromEntries(bindings) }, context, references) : context.collections[loop.source]);
+        if (!Array.isArray(collection) || collection.length > (loop.range ? MAX_RANGE_ITEMS : MAX_EACH_ITEMS) || depth === MAX_EACH_DEPTH) {
           append(markup.slice(loop.start, loop.end));
         } else {
           for (const [index, item] of collection.entries()) {
@@ -463,36 +474,38 @@
 
   function expandConditions(markup) {
     if (!expressions) return markup;
-    const code = getMarkdownCodeRanges(markup);
+    const { codeRanges } = scanUiSyntax(markup);
     const pattern = /\{(?:#if\s+|:else(?:\s+if\s+|\s*(?=\}))|\/if\s*(?=\}))/g;
     const stack = [];
     let output = "";
     let cursor = 0;
     let match;
     while ((match = pattern.exec(markup))) {
-      if (isInsideRange(match.index, code)) continue;
+      if (isInsideRange(match.index, codeRanges)) continue;
       const end = findDirectiveEnd(markup, match.index);
       if (end < 0) return markup;
       pattern.lastIndex = end;
-      output += markup.slice(cursor, match.index);
+      if (stack.at(-1)?.visible !== false) output += markup.slice(cursor, match.index);
       cursor = end;
       const token = match[0];
       if (token.startsWith("{/")) {
         if (!stack.length) return markup;
-        stack.pop();
-        output += "</cgo-condition>";
+        if (stack.pop().wrapped) output += "</cgo-condition>";
         continue;
       }
-      if (token.startsWith("{#")) stack.push([]);
-      else output += "</cgo-condition>";
-      const previous = stack[stack.length - 1];
-      if (!previous) return markup;
+      if (token.startsWith("{#")) stack.push({ parentVisible: stack.at(-1)?.visible !== false, previous: [] });
+      else if (stack.at(-1)?.wrapped) output += "</cgo-condition>";
+      const frame = stack.at(-1);
+      if (!frame) return markup;
       const condition = markup.slice(match.index + token.length, end - 1).trim();
       const ast = condition ? expressions.parse(condition) : ["literal", true];
       if (!ast) return markup;
-      const branch = previous.reduceRight((current, earlier) => ["binary", "&&", ["unary", "!", earlier], current], ast);
-      previous.push(ast);
-      output += conditionTag({ ast: branch });
+      const branch = frame.previous.reduceRight((current, earlier) => ["binary", "&&", ["unary", "!", earlier], current], ast);
+      frame.previous.push(ast);
+      const staticValue = expressions.evaluate(branch, {});
+      frame.visible = frame.parentVisible && (staticValue === undefined || Boolean(staticValue));
+      frame.wrapped = frame.visible && staticValue === undefined;
+      if (frame.wrapped) output += conditionTag({ ast: branch });
     }
     return stack.length ? markup : output + markup.slice(cursor);
   }
@@ -672,20 +685,21 @@
   }
 
   function parseComponent(markup) {
-    if (typeof markup !== "string" || !markup.trim() || markup.length > MAX_BLOCK_LENGTH) {
+    if (typeof markup !== "string" || !markup.trim() || markup.length > MAX_EXPANDED_BLOCK_LENGTH) {
       return null;
     }
 
     const rootNode = { type: "root", children: [] };
     const stack = [rootNode];
     const tokenPattern = new RegExp(`<\\/?(${[...SUPPORTED_TAGS, "svg"].join("|")})(?=[\\s/>])`, "gi");
-    const { protectedRanges } = scanUiSyntax(markup);
+    const { protectedRanges, appBlocks } = scanUiSyntax(markup);
     let cursor = 0;
     let nodeCount = 0;
     let match;
 
     while ((match = tokenPattern.exec(markup))) {
-      if (isInsideRange(match.index, protectedRanges)) continue;
+      const appBlock = appBlocks.get(match.index);
+      if (!appBlock && isInsideRange(match.index, protectedRanges)) continue;
       const tagEnd = findUiTagEnd(markup, match.index);
       if (tagEnd < 0) return null;
       appendText(stack[stack.length - 1], markup.slice(cursor, match.index));
@@ -694,6 +708,22 @@
       const rawTag = markup.slice(match.index, tagEnd);
       const closing = /^<\s*\//.test(rawTag);
       const tag = match[1].toLowerCase();
+
+      if (appBlock) {
+        nodeCount += 1;
+        if (nodeCount > MAX_NODES || stack.length > MAX_DEPTH) return null;
+        stack.at(-1).children.push({
+          type: "element",
+          tag,
+          attrs: parseAttributes(rawTag, tag),
+          children: [],
+          preview: markup.slice(tagEnd, appBlock.bodyEnd),
+        });
+        cursor = tokenPattern.lastIndex = appBlock.end;
+        continue;
+      }
+
+      if (tag === "appblock") return null;
 
       // SVG has a <text> element that otherwise collides with CGO's own
       // <text> component. Preserve the complete graphic as one opaque node;
@@ -812,19 +842,50 @@
     return ranges.some(([start, end]) => index >= start && index < end);
   }
 
+  function findAppBlocks(source, codeRanges) {
+    const apps = new Map();
+    const open = /<appblock(?=[\s>])/gi;
+    const boundary = /<!--[^]*?-->|<\/appblock\s*>|<(script|style)(?=[\s>])/gi;
+    let match;
+    while ((match = open.exec(source))) {
+      if (isInsideRange(match.index, codeRanges)) continue;
+      const start = findUiTagEnd(source, match.index);
+      if (start < 0) continue;
+      boundary.lastIndex = start;
+      let token;
+      while ((token = boundary.exec(source))) {
+        if (token[1]) {
+          const end = new RegExp(`</${token[1]}\\s*>`, "gi");
+          end.lastIndex = boundary.lastIndex;
+          if (!end.exec(source)) break;
+          boundary.lastIndex = end.lastIndex;
+        } else if (token[0].startsWith("</")) {
+          apps.set(match.index, { bodyEnd: token.index, end: boundary.lastIndex });
+          open.lastIndex = boundary.lastIndex;
+          break;
+        }
+      }
+      if (!apps.has(match.index)) break;
+    }
+    return apps;
+  }
+
   function scanUiSyntax(source) {
     let codeRanges = getMarkdownCodeRanges(source);
+    const appBlocks = findAppBlocks(source, codeRanges);
+    const appRanges = [...appBlocks].map(([start, app]) => [start, app.end]);
+    if (appRanges.length) codeRanges = [...getMarkdownCodeRanges(source, appRanges), ...appRanges];
     let directives = getUiDirectives(source, codeRanges);
     const directiveTicks = directives
       .filter(({ start, end }) => source.slice(start, end).includes("`"))
       .map(({ start, end }) => [start, end]);
     if (directiveTicks.length) {
-      codeRanges = getMarkdownCodeRanges(source, directiveTicks);
+      codeRanges = [...getMarkdownCodeRanges(source, [...directiveTicks, ...appRanges]), ...appRanges];
       directives = getUiDirectives(source, codeRanges);
     }
     const protectedRanges = [...codeRanges, ...directives.map(({ start, end }) => [start, end])]
       .sort((left, right) => left[0] - right[0]);
-    return { codeRanges, directives, protectedRanges };
+    return { codeRanges, directives, protectedRanges, appBlocks };
   }
 
   function escapeMarkdownLabel(value) {
@@ -1027,7 +1088,7 @@
     const syntax = scanUiSyntax(input);
     const body = extractBodyContext(input, syntax.directives, getCardRanges(input, syntax.protectedRanges));
     const workingSource = body.source;
-    const ranges = workingSource === input ? syntax.protectedRanges : scanUiSyntax(workingSource).protectedRanges;
+    const { protectedRanges: ranges, appBlocks } = workingSource === input ? syntax : scanUiSyntax(workingSource);
     const openPattern = new RegExp(`<(${BLOCK_TAGS.join("|")})(?=[\\s>])`, "gi");
     const blocks = [];
     let output = "";
@@ -1035,10 +1096,11 @@
     let match;
 
     while ((match = openPattern.exec(workingSource))) {
-      if (isInsideRange(match.index, ranges)) continue;
+      const appBlock = appBlocks.get(match.index);
+      if (!appBlock && isInsideRange(match.index, ranges)) continue;
 
       const rootTag = String(match[1] || "").toLowerCase();
-      const end = findComponentEnd(workingSource, match.index, rootTag, ranges);
+      const end = appBlock?.end ?? findComponentEnd(workingSource, match.index, rootTag, ranges);
       if (end < 0) continue;
 
       const markup = workingSource.slice(match.index, end);
@@ -1086,7 +1148,7 @@
       classes,
       "cgo-rich-color",
       value,
-      ["primary", "secondary", "success", "warning", "danger", "subtle", "info"]
+      ["primary", "secondary", "tertiary", "success", "warning", "danger", "subtle", "info"]
     );
   }
 
@@ -1129,6 +1191,13 @@
 
     const color = hexColor(attrs.background);
     if (color) styles.push(`background-color:${color}`);
+    const padding = String(attrs.padding ?? "").trim();
+    const ast = padding.startsWith("{") && expressions?.parse(padding);
+    const sides = ast && expressions.evaluate(ast, {});
+    for (const side of ["top", "right", "bottom", "left"]) {
+      const size = sides?.[side];
+      if (Number.isInteger(size) && size >= 0 && size <= 6) styles.push(`padding-${side}:var(--cgo-rich-space-${size})`);
+    }
     return styles.concat(borderStyles);
   }
 
@@ -1416,15 +1485,19 @@
 
   function renderCheckbox(node, renderContext) {
     const checked = String(node.attrs.checked ?? "").trim();
+    const lineThrough = String(node.attrs.linethrough ?? "").trim();
+    let style = "cgo-rich-checkbox";
+    if (lineThrough === "true") style += " cgo-rich-checkbox-strike";
+    else if (checked && lineThrough === checked) style += " cgo-rich-checkbox-strike-checked";
     const value = renderContext.context.states[checked]?.value;
-    if (typeof value === "boolean") return `<label class="cgo-rich-checkbox"><input type="checkbox"${modelInput(checked)}${value ? " checked" : ""}><span>${renderChildren(node, renderContext)}</span></label>`;
+    if (typeof value === "boolean") return `<label class="${style}"><input type="checkbox"${modelInput(checked)}${value ? " checked" : ""}><span>${renderChildren(node, renderContext)}</span></label>`;
     const match = checked.match(CHECKLIST_ITEM_PATTERN);
     const checklist = match && getChecklist(renderContext.context, match[1]);
     const index = Number(match?.[2]);
     const children = renderChildren(node, renderContext);
     if (!checklist || index >= checklist.total) return `<span class="cgo-rich-label">${children}</span>`;
     const initial = checklist.initial?.[index] ? " checked" : "";
-    return `<label class="cgo-rich-checkbox"><input type="checkbox" autocomplete="off" data-cgo-rich-checklist-input="${escapeHtml(match[1])}" data-cgo-rich-checklist-index="${index}"${initial}><span>${children}</span></label>`;
+    return `<label class="${style}"><input type="checkbox" autocomplete="off" data-cgo-rich-checklist-input="${escapeHtml(match[1])}" data-cgo-rich-checklist-index="${index}"${initial}><span>${children}</span></label>`;
   }
 
   function renderCondition(node, renderContext, parentTag) {
@@ -1563,6 +1636,13 @@
   function renderNode(node, renderContext, parentTag) {
     if (!node || node.type !== "element") return "";
 
+    if (node.tag === "appblock") {
+      const state = String(node.attrs.bind ?? "").match(/^\{\s*([a-zA-Z_$][\w$]*)\s*\}$/)?.[1];
+      const value = renderContext.context.states[state]?.value;
+      const binding = typeof value === "string" ? { name: state, value } : null;
+      return root.CGORichVisuals?.appPreview(node.preview, node.attrs.title, binding) || "";
+    }
+
     if (node.tag === "icon") return renderIcon(node, renderContext);
     if (node.tag === "spacer") return '<span class="cgo-rich-spacer" aria-hidden="true"></span>';
     if (node.tag === "slider") return renderSlider(node, renderContext);
@@ -1670,6 +1750,7 @@
       const borderStyles = renderBorderStyles(node.attrs.border);
       if (node.tag === "card") {
         classes.push("cgo-rich-box");
+        addEnumClass(classes, "cgo-rich-card-theme", node.attrs.theme, ["light"]);
         renderContext = { ...renderContext, inCard: true };
       }
       if (node.tag === "card" || border === true || border === "true" || border === "1" || borderStyles.length) {
