@@ -252,7 +252,7 @@
     "message": "This conversation is well beyond a previously observed limit case"
   },
   "context_risk_title_level3": {
-    "message": "An early handoff is recommended"
+    "message": "This conversation may be nearing its limit"
   },
   "context_risk_body_level1": {
     "message": "It may be useful to review and preserve important decisions."
@@ -261,7 +261,7 @@
     "message": "The actual limit varies by conversation. Consider preparing a migration prompt while replies are still available."
   },
   "context_risk_body_level3": {
-    "message": "This estimate cannot confirm that the limit has been reached. Save the conversation and create a migration prompt while replies are still available."
+    "message": "The exact limit cannot be measured. CGO can create a handoff ZIP even after the limit is reached, or you can prepare a migration prompt beforehand if useful."
   },
   "conversation_structure_metrics": {
     "message": "Compared with a previously observed limit case: $1% ($2 nodes)."
@@ -283,6 +283,12 @@
   },
   "reply_limit_reached_body": {
     "message": "Save and extract the handoff ZIP, then attach the README, manifest, and required Markdown chunks to a new conversation."
+  },
+  "conversation_read_only_title": {
+    "message": "This conversation is read-only"
+  },
+  "conversation_read_only_body": {
+    "message": "This signal alone does not confirm that the conversation limit is the cause. Save a handoff ZIP to continue in a new conversation."
   },
   "handoff_zip_button": {
     "message": "Save handoff ZIP"

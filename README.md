@@ -68,6 +68,7 @@ The handoff instructions ask the receiving AI to distinguish archived statements
 - Provides advisory warning stages based on previously observed long-conversation behavior, **not** an official or universal conversation limit
 - Checks whether the latest assistant response is present in ChatGPT history and warns when it may not have been saved
 - Treats stream errors and incomplete stream reconstruction as warning signals
+- Uses `is_read_only` as an advisory handoff signal for long conversations, without treating it as proof that the conversation limit was reached
 - When ChatGPT reports HTTP 413 `conversation_too_large`, offers a handoff ZIP rather than relying on a migration prompt the old chat may be unable to produce
 - Makes handoff export available on demand, without waiting for a warning
 

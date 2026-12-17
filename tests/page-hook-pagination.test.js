@@ -154,6 +154,40 @@ test("conversation endpoint 413 publishes an explicit reply-limit event", async 
   );
 });
 
+test("paginated conversation metadata publishes read-only as an advisory signal", async () => {
+  const harness = createPageHookHarness(async () => jsonResponse({}));
+  const url =
+    "/backend-api/conversations/conversation-1?include_has_versions=true&num_turns=10";
+  const payload = {
+    title: "Read-only fixture",
+    conversation_id: "conversation-1",
+    current_node: "assistant-1",
+    is_read_only: true,
+    messages: [
+      makeMessage("user-1", "user", "Question"),
+      makeMessage("assistant-1", "assistant", "Answer"),
+    ],
+    page_info: {
+      start_cursor: "user-1",
+      end_cursor: "assistant-1",
+      has_previous_page: false,
+      has_next_page: false,
+    },
+  };
+
+  await harness.window.__CGO_MAIN_HOOK_API__.handleFetchResponse({
+    args: [url],
+    response: jsonResponse(payload),
+    url,
+  });
+
+  const metrics = harness.postedMessages.find(
+    (message) => message.type === "autoAdjustResult"
+  );
+  assert.equal(metrics?.stats?.conversationReadOnly, true);
+  assert.equal((await harness.requestCache()).is_read_only, true);
+});
+
 test("paginated ChatGPT history is accumulated for export without rewriting responses", async () => {
   const initialUrl =
     "/backend-api/conversations/conversation-1?include_has_versions=true&num_turns=10";

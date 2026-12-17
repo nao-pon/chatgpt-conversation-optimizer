@@ -1894,6 +1894,7 @@
       textLength,
       imageCount,
       attachmentCount,
+      conversationReadOnly: data?.is_read_only === true,
       ...buildConversationCompletionStats(data),
     };
   }

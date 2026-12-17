@@ -228,6 +228,7 @@
     const explicitReplyLimit =
       stats?.conversationTooLarge === true ||
       stats?.conversationLimitCode === "conversation_too_large";
+    const conversationReadOnly = stats?.conversationReadOnly === true;
     const ratios = [
       nodeCount > 0
         ? nodeCount / CONVERSATION_STRUCTURE_BASELINES.nodeCount
@@ -253,6 +254,7 @@
         directFailureSignal: true,
         abnormalCompletion: false,
         replyLimitReached: true,
+        conversationReadOnly,
         streamIncomplete: stats?.streamIncomplete === true,
         streamError: stats?.streamError === true,
         latestAssistantPersisted:
@@ -281,6 +283,7 @@
           stats?.streamIncomplete === true ||
           stats?.streamError === true ||
           stats?.latestAssistantPersisted === false ||
+          conversationReadOnly ||
           abnormalCompletion
         )
       );
@@ -303,6 +306,7 @@
       directFailureSignal,
       abnormalCompletion,
       replyLimitReached,
+      conversationReadOnly,
       streamIncomplete: stats?.streamIncomplete === true,
       streamError: stats?.streamError === true,
       latestAssistantPersisted:
@@ -322,7 +326,11 @@
     const structure = getConversationStructureRiskDetails(stats);
     if (structure) {
       return `structure-v2:1525:1004:3362${
-        structure.replyLimitReached ? ":reply-limit" : ""
+        structure.replyLimitReached
+          ? ":reply-limit"
+          : structure.conversationReadOnly
+            ? ":read-only"
+            : ""
       }`;
     }
 

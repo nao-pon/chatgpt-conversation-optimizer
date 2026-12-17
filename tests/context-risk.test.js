@@ -133,6 +133,33 @@ test("explicit conversation-too-large response is sufficient without structure s
   );
 });
 
+test("read-only is a gated handoff signal, not proof of the reply limit", () => {
+  const CGO = loadConfig();
+  const shortConversation = {
+    mappingCount: 500,
+    turnCount: 300,
+    autoAdjustScore: 900,
+    conversationReadOnly: true,
+  };
+  const longConversation = {
+    mappingCount: 1550,
+    turnCount: 1020,
+    autoAdjustScore: 3400,
+    conversationReadOnly: true,
+  };
+
+  assert.equal(CGO.getProjectGuideLevel(shortConversation), 0);
+  assert.equal(CGO.getProjectGuideLevel(longConversation), 3);
+  const details = CGO.getConversationStructureRiskDetails(longConversation);
+  assert.equal(details.conversationReadOnly, true);
+  assert.equal(details.replyLimitReached, false);
+  assert.equal(details.directFailureSignal, true);
+  assert.equal(
+    CGO.getProjectGuideProfileKey(longConversation),
+    "structure-v2:1525:1004:3362:read-only"
+  );
+});
+
 test("previously observed long conversations now map to the strong stage", () => {
   const CGO = loadConfig();
   const longConversation = {

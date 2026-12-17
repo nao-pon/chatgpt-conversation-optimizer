@@ -252,7 +252,7 @@
     "message": "過去の制限観測例を大きく超えた会話量です"
   },
   "context_risk_title_level3": {
-    "message": "早めの引き継ぎをおすすめします"
+    "message": "会話制限が近い可能性があります"
   },
   "context_risk_body_level1": {
     "message": "重要な決定事項を確認し、保存しておくと安心です。"
@@ -261,7 +261,7 @@
     "message": "実際の上限は会話ごとに異なります。まだ返信できる間に移行プロンプトを準備すると安心です。"
   },
   "context_risk_body_level3": {
-    "message": "この表示だけでは上限到達を確定できません。会話を保存し、返信できる間に移行プロンプトを作成してください。"
+    "message": "正確な上限到達値は測定できません。CGOでは制限到達後でも引き継ぎZIPを作成できます。必要に応じて、到達前に移行プロンプトを準備することもできます。"
   },
   "conversation_structure_metrics": {
     "message": "過去の制限観測例との比較: $1%（$2ノード）。"
@@ -283,6 +283,12 @@
   },
   "reply_limit_reached_body": {
     "message": "引き継ぎZIPを保存して展開し、README、manifest、必要なMarkdownチャンクを新しい会話に添付してください。"
+  },
+  "conversation_read_only_title": {
+    "message": "この会話は読み取り専用になっています"
+  },
+  "conversation_read_only_body": {
+    "message": "会話制限が原因かは、この情報だけでは確定できません。引き継ぎZIPを保存して、新しい会話で続けることができます。"
   },
   "handoff_zip_button": {
     "message": "引き継ぎZIPを保存"

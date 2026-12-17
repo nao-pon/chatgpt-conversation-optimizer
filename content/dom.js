@@ -1154,12 +1154,20 @@
     if (data.type === "autoAdjustResult") {
       const conversationId = data.conversationId || CGO.getConversationIdFromLocation?.() || "";
       const projectName = data.projectName || "";
-      const stats = data.stats || null;
-      const computedLevel = CGO.getProjectGuideLevel(stats);
-      const previousLevel =
+      const previous =
         CGO.STATE.projectGuide?.conversationId === conversationId
-          ? Number(CGO.STATE.projectGuide?.level || 0)
-          : 0;
+          ? CGO.STATE.projectGuide
+          : null;
+      const stats = data.stats && previous?.stats?.conversationTooLarge === true
+        ? {
+          ...data.stats,
+          conversationTooLarge: true,
+          conversationLimitCode: previous.stats.conversationLimitCode,
+          conversationLimitMessage: previous.stats.conversationLimitMessage,
+        }
+        : data.stats || null;
+      const computedLevel = CGO.getProjectGuideLevel(stats);
+      const previousLevel = Number(previous?.level || 0);
       const level = Math.max(previousLevel, computedLevel);
       const effective = Number(data.effectiveKeepDomMessages || 0);
       const historyMode = data.historyMode === "paginated" ? "paginated" : "legacy";

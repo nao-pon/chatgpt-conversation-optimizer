@@ -1289,6 +1289,12 @@
         body: CGO.t("reply_limit_reached_body"),
       };
     }
+    if (structure?.conversationReadOnly) {
+      return {
+        title: CGO.t("conversation_read_only_title"),
+        body: CGO.t("conversation_read_only_body"),
+      };
+    }
     if (!structure) {
       return {
         title: CGO.t("conversation_limit_warning_title"),
@@ -1375,19 +1381,22 @@
     const bodyEl = guide.querySelector(".cgo-project-guide-body");
     const migrateBtn = guide.querySelector(".cgo-project-guide-migrate");
     const handoffBtn = guide.querySelector(".cgo-project-guide-handoff");
-    const replyLimitReached = !!CGO.getConversationStructureRiskDetails?.(stats)
-      ?.replyLimitReached;
+    const structure = CGO.getConversationStructureRiskDetails?.(stats) || null;
+    const replyLimitReached = structure?.replyLimitReached === true;
+    const conversationReadOnly = structure?.conversationReadOnly === true;
+    const handoffOnly = replyLimitReached || conversationReadOnly;
 
     const texts = getProjectGuideTexts({ level, projectName, stats });
     titleEl.textContent = texts.title;
     bodyEl.textContent = texts.body;
-    migrateBtn.hidden = replyLimitReached;
+    migrateBtn.hidden = handoffOnly;
     handoffBtn.textContent = CGO.t("handoff_zip_button") || "Save handoff ZIP";
     handoffBtn.dataset.baseTitle = handoffBtn.textContent;
     handoffBtn.title = handoffBtn.textContent;
 
     guide.dataset.level = String(level);
     guide.dataset.replyLimitReached = replyLimitReached ? "true" : "false";
+    guide.dataset.handoffOnly = handoffOnly ? "true" : "false";
     guide.hidden = false;
     positionProjectGuide(guide);
     await CGO.updateProjectGuideAlertVisibility?.();
@@ -1837,7 +1846,7 @@
     background: #ffffff;
   }
 
-  .cgo-project-guide[data-reply-limit-reached="true"] .cgo-project-guide-handoff {
+  .cgo-project-guide[data-handoff-only="true"] .cgo-project-guide-handoff {
     background: #f5f5f5;
     border-color: #f5f5f5;
     color: #171717;

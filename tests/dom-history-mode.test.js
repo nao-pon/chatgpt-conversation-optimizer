@@ -164,6 +164,26 @@ test("DOM pruning is disabled for paginated history and retained for legacy hist
   assert.equal(guideRefreshes, 1);
   assert.equal(alertRefreshes, 1);
 
+  window.__CGO.getProjectGuideLevel = () => 1;
+  postRuntimeMessage({
+    type: "autoAdjustResult",
+    conversationId: "conversation-1",
+    historyMode: "paginated",
+    stats: { mappingCount: 2241 },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(
+    window.__CGO.STATE.projectGuide.stats.conversationTooLarge,
+    true,
+    "later metric refreshes must not erase the explicit 413 state"
+  );
+  assert.equal(
+    window.__CGO.STATE.projectGuide.stats.conversationLimitCode,
+    "conversation_too_large"
+  );
+  assert.equal(guideRefreshes, 2);
+  assert.equal(alertRefreshes, 2);
+
   activeConversationId = "conversation-2";
   window.__CGO.setActiveConversationHistoryMode("legacy", "conversation-2");
   window.__CGO.scheduleDomTrim(0);
