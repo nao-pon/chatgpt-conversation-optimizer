@@ -97,7 +97,7 @@ test("handoff files split at message boundaries and preserve oversized messages"
   const CGO = loadExportHelpers();
   const messages = [
     { id: "user-1", role: "user", text: "あ".repeat(800) },
-    { id: "assistant-1", role: "assistant", text: "い".repeat(800) },
+    { id: "assistant-1", role: "assistant", authorName: "Tenco", text: "い".repeat(800) },
     { id: "user-2", role: "user", text: "う".repeat(1500) },
   ];
 
@@ -118,6 +118,7 @@ test("handoff files split at message boundaries and preserve oversized messages"
   assert.ok(files.chunks[2].estimatedTokens > 1000);
   assert.match(files.chunks[0].file, /^chunks\/001\.md$/);
   assert.match(files.chunks[0].markdown, /Message 000001 — User/);
+  assert.match(files.chunks[1].markdown, /Message 000002 — Tenco/);
   assert.match(files.chunks[2].markdown, /Message 000003 — User/);
   assert.equal(files.manifest.messageCount, 3);
   assert.equal(files.manifest.chunks.length, 3);

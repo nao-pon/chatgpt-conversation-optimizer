@@ -1665,7 +1665,9 @@
     ) || "";
 
     const messageHtml = messages.map((message) => {
-      const roleLabel = message.role === "user" ? CGO.t("role_user") : CGO.t("role_assistant");
+      const roleLabel = message.role === "user"
+        ? CGO.t("role_user")
+        : (message.authorName || CGO.t("role_assistant"));
       const dateText = formatExportDate(message.createTime);
       const sourceText = typeof message.renderText === "string" ? message.renderText : message.text;
       const renderedText =
@@ -1933,7 +1935,8 @@
       const messages = CGO.mergeMessagesWithDomAssets(baseMessages, domAssets);
       const authorization = await CGO.getLastAuthorizationFromPage();
 
-      if (!isLightweight) {
+      const isDot = /^\/dots\/[^/?#]+/i.test(location.pathname);
+      if (!isLightweight || isDot) {
         // まず cache 優先 + 無い分だけ API
         await CGO.resolveImageUrlsWithDownloadApi(
           messages,
@@ -2037,6 +2040,7 @@
           messages: messages.map((message) => ({
             id: message.id,
             role: message.role,
+            authorName: message.authorName || "",
             createTime: message.createTime,
             text: message.text || "",
             renderText: typeof message.renderText === "string" ? message.renderText : (message.text || ""),

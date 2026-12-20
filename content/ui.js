@@ -1331,7 +1331,7 @@
     const routeConversationId = CGO.getConversationIdFromLocation?.() || "";
     if (
       !routeConversationId ||
-      !/^(\/g\/[^/]+)?\/c\/([^/?#]+)/i.test(pathname)
+      !/^(?:(?:\/g\/[^/]+)?\/c|\/dots)\/([^/?#]+)/i.test(pathname)
     ) {
       guide.hidden = true;
       return;
@@ -1417,7 +1417,7 @@
     const routeConversationId = CGO.getConversationIdFromLocation?.() || "";
     if (
       !routeConversationId ||
-      !/^(\/g\/[^/]+)?\/c\/([^/?#]+)/i.test(pathname)
+      !/^(?:(?:\/g\/[^/]+)?\/c|\/dots)\/([^/?#]+)/i.test(pathname)
     ) {
       button.hidden = true;
       button.classList.remove("cgo-pulse-once");
@@ -1481,6 +1481,13 @@
   }
 
   /**
+   * Dot routes expose the toolbar for experimental exports before a cache is available.
+   */
+  function shouldShowExportToolbar() {
+    return !!CGO.STATE?.exportToolbarVisible || /^\/dots\/[^/?#]+/i.test(window.location?.pathname || "");
+  }
+
+  /**
    * Inject the export toolbar into the conversation header when the route supports it.
    */
   function injectExportButtonIntoHeader() {
@@ -1503,7 +1510,7 @@
       ) {
         headerActions.prepend(existingToolbar);
       }
-      existingToolbar.hidden = !CGO.STATE?.exportToolbarVisible;
+      existingToolbar.hidden = !shouldShowExportToolbar();
       ensureSettingsPanel();
       positionProjectGuide();
       void CGO.updateProjectGuideAlertVisibility?.();
@@ -1513,7 +1520,7 @@
     CGO.toolbarBase = document.createElement("div");
     const toolbarBase = CGO.toolbarBase;
     toolbarBase.className = "cgo-toolbar";
-    toolbarBase.hidden = !CGO.STATE?.exportToolbarVisible;
+    toolbarBase.hidden = !shouldShowExportToolbar();
 
     const open_new_tab_button = createOpenNewTabButton();
     const download_button = createExportButton();
@@ -2191,12 +2198,13 @@
       CGO.STATE.exportToolbarVisible = visible;
     }
 
-    if (visible) {
+    const showToolbar = shouldShowExportToolbar();
+    if (showToolbar) {
       scheduleExportButtonInjection(0);
     }
 
     if (CGO.toolbarBase?.isConnected) {
-      CGO.toolbarBase.hidden = !visible;
+      CGO.toolbarBase.hidden = !showToolbar;
     }
   }
 

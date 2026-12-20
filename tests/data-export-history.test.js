@@ -39,7 +39,7 @@ function makeConversation(messageIds, historyComplete) {
   return conversation;
 }
 
-function loadDataModule() {
+function loadDataModule({ pathname = "/c/conversation-1", fetch = async () => new Response("unavailable", { status: 503 }) } = {}) {
   const window = {
     __CGO: {
       getConversationIdFromLocation() {
@@ -53,14 +53,14 @@ function loadDataModule() {
     globalThis: window,
     location: {
       origin: "https://chatgpt.com",
-      pathname: "/c/conversation-1",
+      pathname,
     },
     URL,
     URLSearchParams,
     Headers,
     Response,
     Request,
-    fetch: async () => new Response("unavailable", { status: 503 }),
+    fetch,
     structuredClone,
     setTimeout,
     clearTimeout,
@@ -120,4 +120,69 @@ test("export rejects an incomplete cache even when completion returns without an
     () => CGO.getConversationForExport("conversation-1"),
     /Conversation history is incomplete/
   );
+});
+
+
+test("Dot export resolves room ID and loads older messages despite null cursors", async () => {
+  const calls = [];
+  const dotId = "dot~id";
+  const makeItem = (id, sender, seconds) => ({
+    id, role: "user", account_user_id: sender,
+    created_at: new Date(seconds * 1000).toISOString(),
+    content: { text: id, attachments: [] },
+  });
+  const older = makeItem("older~id", "owner", 1);
+  const newer = makeItem("newer~id", "calpico-member-dot", 2);
+  let latestItems = [newer];
+  const fileId = "CalpicoFile_example";
+  const downloadUrl = "https://example.invalid/image.png?sig=test";
+  newer.content.attachments.push({ type: "file", file_id: fileId, file: {
+    file_id: fileId, name: "image.png", mime_type: "image/png",
+  } });
+  const CGO = loadDataModule({
+    pathname: `/dots/${dotId}`,
+    fetch: async (path) => {
+      calls.push(path);
+      let payload;
+      if (path === `/backend-api/tbo/${dotId}`) {
+        payload = { messaging_room_id: "room", owner_account_user_id: "owner", display_name: "Dot" };
+      } else if (path === `/backend-api/messaging/rooms/room/files/${fileId}`) {
+        payload = { id: fileId, name: "image.png", mime_type: "image/png", download_url: downloadUrl };
+      } else {
+        const url = new URL(path, "https://chatgpt.com");
+        assert.equal(url.pathname, "/backend-api/messaging/rooms/room/messages");
+        const before = url.searchParams.get("before");
+        const items = !before ? latestItems : before === newer.id ? [older, newer] : [];
+        payload = { items, prev_cursor: null, next_cursor: null };
+      }
+      return new Response(JSON.stringify(payload));
+    },
+  });
+  CGO.getConversationFromCache = () => { throw new Error("chat API must not be used"); };
+  const conversation = await CGO.getConversationForExport();
+  const chain = CGO.buildExportChain(conversation.mapping, conversation.current_node);
+  assert.equal(calls.length, 4);
+  assert.equal(conversation.title, "Dot");
+  assert.equal(conversation.__cgo_history_complete, true);
+  assert.equal(chain.length, 2);
+  assert.equal(chain[0].author.role, "user");
+  assert.equal(chain[1].author.role, "assistant");
+  assert.equal(chain[1].author.display_name, "Dot");
+  assert.equal(chain[0].author.display_name, undefined);
+  const [imageAttachment] = CGO.extractAttachmentsFromMetadataAttachments(chain[1]);
+  assert.equal(imageAttachment.kind, "image");
+  assert.equal(imageAttachment.fileId, fileId);
+  assert.equal(await CGO.resolveDownloadUrlFromFileId(fileId, dotId), downloadUrl);
+  assert.equal((await CGO.getFileSimpleMetadata(fileId)).file_name, "image.png");
+  assert.equal(calls.length, 5);
+  assert.equal(CGO.buildChatgptWebConversationUrl(dotId), `https://chatgpt.com/dots/${dotId}`);
+
+  const newest = makeItem("newest~id", "owner", 3);
+  latestItems = [newer, newest];
+  const refreshed = await CGO.getConversationForExport();
+  const refreshedChain = CGO.buildExportChain(refreshed.mapping, refreshed.current_node);
+  assert.deepEqual(Array.from(refreshedChain, (message) => message.id), [older.id, newer.id, newest.id]);
+  assert.equal(await CGO.resolveDownloadUrlFromFileId(fileId, dotId), downloadUrl);
+  assert.equal(calls.length, 6);
+  assert.equal(calls[5], "/backend-api/messaging/rooms/room/messages?limit=32");
 });

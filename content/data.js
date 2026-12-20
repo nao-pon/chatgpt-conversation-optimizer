@@ -2,6 +2,10 @@
   if (globalThis.__CGO_SKIP__) return;
   const CGO = (globalThis.__CGO ||= {});
   const FILE_SIMPLE_METADATA_CACHE = new Map();
+  const DOT_FILE_ROOM_IDS = new Map();
+  const DOT_HISTORY_CACHE = new Map();
+  const DOT_FILE_METADATA_EXPIRY = new Map();
+  const DOT_CACHE_REFRESH_MS = 5 * 60 * 1000;
   const FILE_DOWNLOAD_RESOLVE_CACHE = new Map();
   const SANDBOX_DOWNLOAD_RESOLVE_CACHE = new Map();
 
@@ -263,6 +267,147 @@
   }
 
   /**
+   * Fetch Dot room messages and convert them to the linear conversation format used by exports.
+   */
+  async function fetchDotConversation(conversationId, options = {}) {
+    const authorization = await CGO.getLastAuthorizationFromPage?.() || "";
+    const headers = new Headers();
+    if (authorization) headers.set("authorization", authorization);
+
+    async function getJson(path) {
+      const response = await fetch(path, { credentials: "include", headers });
+      if (!response.ok) throw CGO.createHttpError(response, "Dot history request");
+      return response.json();
+    }
+
+    const previous = DOT_HISTORY_CACHE.get(conversationId);
+    const cached = previous && Date.now() - previous.fullRefreshAt < DOT_CACHE_REFRESH_MS
+      ? previous : null;
+    const dot = cached?.dot || await getJson(`/backend-api/tbo/${encodeURIComponent(conversationId)}`);
+    if (!dot?.messaging_room_id || !dot.owner_account_user_id) {
+      throw new Error("Dot room or owner ID not found");
+    }
+
+    const roomPath = `/backend-api/messaging/rooms/${encodeURIComponent(dot.messaging_room_id)}/messages`;
+    const messages = new Map();
+    const cursors = new Set();
+    let before = "";
+    while (true) {
+      const query = new URLSearchParams({ limit: before ? "20" : "32" });
+      if (before) query.set("before", before);
+      const page = await getJson(`${roomPath}?${query}`);
+      if (!Array.isArray(page?.items)) throw new Error("Invalid Dot history response");
+      if (page.items.length === 0) break;
+      for (const item of page.items) {
+        if (!item?.id || !Number.isFinite(Date.parse(item.created_at))) {
+          throw new Error("Invalid Dot message");
+        }
+        if (!messages.has(item.id)) messages.set(item.id, item);
+      }
+      options.onHistoryProgress?.({ messageCount: messages.size });
+
+      // The observed API returns oldest-first pages and null cursor fields even
+      // when more history exists. Request older messages using the oldest ID.
+      const oldest = page.items.reduce((a, b) => Date.parse(a.created_at) <= Date.parse(b.created_at) ? a : b);
+      before = oldest.id;
+      const oldestTime = Date.parse(oldest.created_at);
+      const cacheBoundaryIsUnambiguous = cached?.messages.has(before) &&
+        ![...cached.messages.values()].some((item) => item.id !== before && Date.parse(item.created_at) === oldestTime);
+      if (cacheBoundaryIsUnambiguous) {
+        // The freshly loaded range supersedes cache entries in that range;
+        // retain only the older history beyond the overlapping page boundary.
+        for (const [id, item] of cached.messages) {
+          if (Date.parse(item.created_at) < oldestTime && !messages.has(id)) {
+            messages.set(id, item);
+          }
+        }
+        CGO.log("[export] Dot history cache hit", { conversationId, messageCount: messages.size });
+        options.onHistoryProgress?.({ messageCount: messages.size });
+        break;
+      }
+      if (cursors.has(before)) throw new Error("Dot history pagination did not advance");
+      cursors.add(before);
+    }
+
+    const mapping = Object.create(null);
+    let parent = null;
+    const sorted = [...messages.values()].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+    for (const item of sorted) {
+      if (item.deleted_at) continue;
+      const role = item.account_user_id === dot.owner_account_user_id ? "user" : "assistant";
+      const parts = [];
+      if (typeof item.content?.text === "string") parts.push(item.content.text);
+      const activity = item.message_metadata?.browser_activity;
+      if (activity && !parts.length) {
+        const summary = activity.completion_summary || activity.activity_title;
+        if (summary) parts.push(summary);
+      }
+      const attachments = [];
+      for (const attachment of item.content?.attachments || []) {
+        if (attachment.type === "conversation" && /^https:\/\/chatgpt\.com\//i.test(attachment.url || "")) {
+          parts.push(`[${attachment.title || "Conversation"}](${attachment.url})`);
+        } else if (attachment.type === "file") {
+          const file = attachment.file || {};
+          const fileId = file.file_id || attachment.file_id || file.id;
+          if (!fileId) continue;
+          if (DOT_FILE_ROOM_IDS.get(fileId) !== dot.messaging_room_id) {
+            DOT_FILE_ROOM_IDS.set(fileId, dot.messaging_room_id);
+            FILE_SIMPLE_METADATA_CACHE.delete(fileId);
+            DOT_FILE_METADATA_EXPIRY.delete(fileId);
+          }
+          let name = file.name || "";
+          let mimeType = file.mime_type || "";
+          if (!name || !mimeType) {
+            try {
+              const metadata = await getFileSimpleMetadata(fileId, authorization);
+              name ||= metadata.file_name || "";
+              mimeType ||= metadata.mime_type || "";
+            } catch (error) {
+              CGO.log("[warn] Dot file metadata unavailable", { fileId, error: String(error) });
+            }
+          }
+          attachments.push({ id: fileId, name, mime_type: mimeType });
+          if (!parts.length) parts.push(name || fileId);
+        }
+      }
+      mapping[item.id] = {
+        id: item.id,
+        parent,
+        children: [],
+        message: {
+          id: item.id,
+          author: {
+            role,
+            ...(role === "assistant" && typeof dot.display_name === "string" && dot.display_name.trim()
+              ? { display_name: dot.display_name.trim() } : {}),
+          },
+          create_time: Date.parse(item.created_at) / 1000,
+          content: { content_type: "text", parts },
+          metadata: { attachments },
+        },
+      };
+      if (parent) mapping[parent].children.push(item.id);
+      parent = item.id;
+    }
+    if (!parent) {
+      DOT_HISTORY_CACHE.delete(conversationId);
+      throw new Error("Dot history contains no messages");
+    }
+    DOT_HISTORY_CACHE.set(conversationId, {
+      dot,
+      messages,
+      fullRefreshAt: cached?.fullRefreshAt || Date.now(),
+    });
+    return {
+      conversation_id: conversationId,
+      title: dot.display_name || "Dot",
+      current_node: parent,
+      mapping,
+      __cgo_history_complete: true,
+    };
+  }
+
+  /**
    * Return the best conversation payload for export, using backend refresh only as a fallback.
    *
    * @param {string} [conversationId=CGO.getConversationIdFromLocation()] - Conversation id to load.
@@ -273,6 +418,9 @@
     conversationId = CGO.getConversationIdFromLocation(),
     options = {}
   ) {
+    if (/^\/dots\/[^/?#]+/i.test(location.pathname) && conversationId === CGO.getConversationIdFromLocation()) {
+      return fetchDotConversation(conversationId, options);
+    }
     let cached = null;
     let paginatedCompletionError = null;
     try {
@@ -463,8 +611,8 @@
     const path = location.pathname;
 
     // 通常会話 /c/<id> だが、WEB:... のような ":" 含みも許可
-    let m = path.match(/\/c\/([^/?#]+)/i);
-    if (m) return m[1];
+    let m = path.match(/\/c\/([^/?#]+)|^\/dots\/([^/?#]+)/i);
+    if (m) return m[1] || m[2];
 
     // プロジェクト内チャット
     m = path.match(/\/g\/[^/]+\/c\/([a-z0-9-]+)/i);
@@ -507,6 +655,9 @@
       ? String(origin || "").replace(/\/+$/, "")
       : "https://chatgpt.com";
     const encodedConversationId = encodeURIComponent(id);
+    if (/^\/dots\/[^/?#]+/i.test(location.pathname) && id === getConversationIdFromLocation()) {
+      return `${base}/dots/${encodedConversationId}`;
+    }
     const gizmoId = String(projectGizmoId || "").trim();
 
     if (gizmoId) {
@@ -3015,6 +3166,7 @@
       const item = {
         id: msg.id,
         role: msg.author.role,
+        authorName: typeof msg.author.display_name === "string" ? msg.author.display_name.trim() : "",
         text,
         thoughts: [],
         hasThoughts: false,
@@ -3815,8 +3967,13 @@
 
     if (FILE_SIMPLE_METADATA_CACHE.has(fileId)) {
       const cached = FILE_SIMPLE_METADATA_CACHE.get(fileId);
-      CGO.log("[export] files/simple cache hit", { fileId });
-      return cached instanceof Promise ? await cached : cached;
+      const expiry = DOT_FILE_METADATA_EXPIRY.get(fileId);
+      if (cached instanceof Promise || !DOT_FILE_ROOM_IDS.has(fileId) || expiry > Date.now()) {
+        CGO.log("[export] files/simple cache hit", { fileId });
+        return cached instanceof Promise ? await cached : cached;
+      }
+      FILE_SIMPLE_METADATA_CACHE.delete(fileId);
+      DOT_FILE_METADATA_EXPIRY.delete(fileId);
     }
 
     const request = (async () => {
@@ -3825,8 +3982,12 @@
         headers.set("authorization", authorization);
       }
 
+      const roomId = DOT_FILE_ROOM_IDS.get(fileId);
+      const path = roomId
+        ? `/backend-api/messaging/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}`
+        : `/backend-api/files/${encodeURIComponent(fileId)}/simple`;
       const response = await fetch(
-        `/backend-api/files/${encodeURIComponent(fileId)}/simple`,
+        path,
         {
           method: "GET",
           credentials: "include",
@@ -3872,8 +4033,19 @@
         hasGizmoId: !!data?.gizmo_id,
       });
 
-      FILE_SIMPLE_METADATA_CACHE.set(fileId, data || {});
-      return data || {};
+      const metadata = roomId ? { ...data, file_name: data?.name || "" } : data || {};
+      if (roomId) {
+        let expiry = Date.now() + DOT_CACHE_REFRESH_MS;
+        try {
+          const signedExpiry = Date.parse(new URL(metadata.download_url).searchParams.get("se"));
+          if (Number.isFinite(signedExpiry)) expiry = Math.min(expiry, signedExpiry - 30000);
+        } catch (_) {
+          // URLs without an explicit expiry use the short default cache lifetime.
+        }
+        DOT_FILE_METADATA_EXPIRY.set(fileId, expiry);
+      }
+      FILE_SIMPLE_METADATA_CACHE.set(fileId, metadata);
+      return metadata;
     })();
 
     FILE_SIMPLE_METADATA_CACHE.set(fileId, request);
@@ -3997,6 +4169,15 @@
    */
   async function resolveDownloadUrlFromFileId(fileId, conversationId, authorization = "") {
     if (!fileId) return "";
+
+    if (DOT_FILE_ROOM_IDS.has(fileId)) {
+      const metadata = await getFileSimpleMetadata(fileId, authorization);
+      const downloadUrl = metadata?.download_url;
+      if (typeof downloadUrl !== "string" || !/^https:\/\//i.test(downloadUrl)) {
+        throw createDetailError("http", "download_url missing", "Dot file resolve");
+      }
+      return downloadUrl;
+    }
 
     const cacheKey = getFileDownloadResolveCacheKey(fileId, conversationId);
     if (FILE_DOWNLOAD_RESOLVE_CACHE.has(cacheKey)) {

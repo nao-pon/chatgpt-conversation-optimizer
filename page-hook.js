@@ -754,7 +754,7 @@
     try {
       const u = new URL(url, location.origin);
       return (
-        /^\/backend-api\/conversation\/[a-z0-9:_-]+$/i.test(u.pathname) ||
+        /^\/backend-api\/conversation\/[a-z0-9:~_-]+$/i.test(u.pathname) ||
         u.pathname === "/backend-api/conversation/new_branch"
       );
     } catch {
@@ -1776,8 +1776,8 @@
     const path = location.pathname;
 
     // 通常会話 /c/<id> だが、WEB:... のような ":" 含みも許可
-    let m = path.match(/\/c\/([^/?#]+)/i);
-    if (m) return m[1];
+    let m = path.match(/\/c\/([^/?#]+)|^\/dots\/([^/?#]+)/i);
+    if (m) return m[1] || m[2];
 
     // プロジェクト内チャット
     m = path.match(/\/g\/[^/]+\/c\/([a-z0-9-]+)/i);

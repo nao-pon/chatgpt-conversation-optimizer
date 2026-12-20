@@ -389,7 +389,7 @@
    */
   function getPayloadWebUrl(payload) {
     const provided = String(payload?.webUrl || "").trim();
-    if (/^https:\/\/(chatgpt\.com|chat\.openai\.com)\/(?:g\/[^/]+\/)?c\/[^/?#]+/i.test(provided)) {
+    if (/^https:\/\/(chatgpt\.com|chat\.openai\.com)\/(?:(?:g\/[^/]+\/)?c|dots)\/[^/?#]+/i.test(provided)) {
       return provided;
     }
 
@@ -407,7 +407,7 @@
    */
   function renderChatgptWebLink(webUrl) {
     const href = String(webUrl || "").trim();
-    if (!/^https:\/\/(chatgpt\.com|chat\.openai\.com)\/(?:g\/[^/]+\/)?c\/[^/?#]+/i.test(href)) {
+    if (!/^https:\/\/(chatgpt\.com|chat\.openai\.com)\/(?:(?:g\/[^/]+\/)?c|dots)\/[^/?#]+/i.test(href)) {
       return "";
     }
 
@@ -840,7 +840,9 @@
    * Always inject it later using DOM APIs (see main()) to avoid parser issues.
    */
   function buildMessageHtml(message) {
-    const roleLabel = message.role === "user" ? t("role_user") : t("role_assistant");
+    const roleLabel = message.role === "user"
+      ? t("role_user")
+      : (message.authorName || t("role_assistant"));
     const dateText = formatExportDate(message.createTime);
     const sourceText = pickMessageSourceText(message);
     let bodyHtml = renderMessageTextToHtml(sourceText, {

@@ -351,6 +351,35 @@ test("existing toolbar still moves to a different header action row", () => {
   assert.equal(toolbar.hidden, false);
 });
 
+test("Dot toolbar is visible before conversation data is cached", () => {
+  const location = { pathname: "/dots/dot-id~thread-id" };
+  const headerActions = {};
+  const toolbar = { parentElement: headerActions, hidden: true, isConnected: true };
+  const document = {
+    getElementById(id) {
+      if (id === "conversation-header-actions") return headerActions;
+      if (id === "cgo-settings-panel") return {};
+      return null;
+    },
+    querySelector(selector) {
+      return selector === "div.cgo-toolbar" ? toolbar : null;
+    },
+  };
+  const CGO = loadUi(document, { location });
+  CGO.STATE = { exportToolbarVisible: false };
+  CGO.getConversationIdFromLocation = () => location.pathname.split("/").pop();
+  CGO.updateProjectGuideAlertVisibility = () => {};
+
+  CGO.injectExportButtonIntoHeader();
+  assert.equal(toolbar.hidden, false);
+  CGO.updateExportButtonVisibility(false);
+  assert.equal(toolbar.hidden, false);
+
+  location.pathname = "/c/conversation-1";
+  CGO.injectExportButtonIntoHeader();
+  assert.equal(toolbar.hidden, true);
+});
+
 test("project guide aligns with the current conversation content column", () => {
   const guide = {
     dataset: { cgoHeaderLayout: "app-shell" },

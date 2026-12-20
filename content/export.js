@@ -1623,7 +1623,9 @@
    * @returns {string} Markdown section.
    */
   function formatHandoffMessage(message, index) {
-    const role = message?.role === "user" ? "User" : "Assistant";
+    const assistantName = String(message?.authorName || "").replace(/\s+/g, " ").trim()
+      .replace(/[\\`*_{}\[\]()<>#&!|]/g, "\\$&");
+    const role = message?.role === "user" ? "User" : (assistantName || "Assistant");
     const messageId = String(message?.id || "").replace(/`/g, "");
     const rawTimestamp = Number(message?.createTime);
     const timestamp = Number.isFinite(rawTimestamp) && rawTimestamp > 0
