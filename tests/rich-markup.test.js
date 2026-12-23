@@ -796,6 +796,64 @@ test("extracts safe inline text and standalone captions outside boxes", () => {
   assert.match(rendered[1], /^<div class="cgo-rich-caption">/);
 });
 
+test("renders BLE diagrams with centered columns and device icons", () => {
+  const rich = loadRichMarkup();
+  const source = `<box border radius="lg" padding={3} gap={3}>
+**これまでの実験**
+<row align="center">
+  <box flex={1} background="surface-secondary" radius="md" padding={3} align="center">
+    <icon name="door-open" size="2xl"/>
+    **純正Open Sensor 2**
+    <caption>Central</caption>
+  </box>
+  <col align="center" gap=1>
+    <caption>BLE</caption>
+    <icon name="arrow-left-right" size="xl"/>
+  </col>
+  <box flex={1} border radius="md" padding={3} align="center">
+    <icon name="cpu" size="2xl"/>
+    **ESP32**
+    <caption>仮想Hub3</caption>
+  </box>
+</row>
+<caption>開閉通知は取得できたが、正常な通信終了条件が不明。</caption>
+<divider/>
+**新しい実験**
+<row align="center">
+  <box flex={1} border radius="md" padding={3} align="center">
+    <icon name="cpu" size="2xl"/>
+    **ESP32**
+    <caption>仮想Open Sensor 2</caption>
+  </box>
+  <col align="center" gap=1>
+    <caption>BLE</caption>
+    <icon name="arrow-left-right" size="xl"/>
+  </col>
+  <box flex={1} background="surface-secondary" radius="md" padding={3} align="center">
+    <icon name="router" size="2xl"/>
+    **純正Hub3**
+    <caption>Peripheral</caption>
+  </box>
+</row>
+<caption>純正Hub3からの応答を復号して直接観測する。</caption>
+</box>`;
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const { blocks } = rich.extractBlocks(input);
+    assert.equal(blocks.length, 1);
+    const html = rich.renderBlock(blocks[0].ast, (value, { inline }) =>
+      inline ? marked.parseInline(value.trim()) : marked.parse(value.trim()));
+
+    assert.equal((html.match(/class="cgo-rich-col cgo-rich-box cgo-rich-gap-1 cgo-rich-align-center"><div class="cgo-rich-caption">BLE<\/div><span[^>]*data-icon="arrow-left-right"/g) || []).length, 2);
+    assert.equal((html.match(/cgo-rich-flex-1/g) || []).length, 4);
+    for (const icon of ["door-open", "cpu", "router"]) {
+      assert.match(html, new RegExp(`data-icon="${icon}"`));
+    }
+    assert.doesNotMatch(html, /data-icon="file"|&lt;\/?col\b|<\/?col\b/);
+    assert.match(html, /<strong>純正Open Sensor 2<\/strong>/);
+    assert.match(html, /<strong>純正Hub3<\/strong>/);
+  }
+});
+
 test("preserves a complete SVG with text elements inside a box", () => {
   const rich = loadRichMarkup();
   const safeSvg = loadSafeSvg();
@@ -832,4 +890,84 @@ test("preserves a complete SVG with text elements inside a box", () => {
   assert.match(html, /font-size="11"/);
   assert.match(html, /class="cgo-rich-caption"/);
   assert.doesNotMatch(html, /class="cgo-rich-text/);
+});
+const testSource = `{@body const [payload,setPayload]=DIL.useState(40)}
+<card gap={3}>
+<slider min={24} max={512} step={4} value={payload} onChange={setPayload}/>
+{#each [23,64,128,185,247] as mtu}
+<box gap={1}><row><text>{Math.ceil(payload/(mtu-5))} 回送信</text></row>
+<row gap="2px">
+{#each Array.from({length:Math.ceil(payload/(mtu-5))},(_,i)=>Math.min(mtu-5,payload-i*(mtu-5))) as n}
+<box flex={n+5} background={mtu===23?"#d97706":"#16a34a"} height={18} radius="sm"/>
+{/each}
+<box flex={Math.max(0,payload+Math.ceil(payload/18)*5-(payload+Math.ceil(payload/(mtu-5))*5))}/>
+</row><caption>{payload+Math.ceil(payload/(mtu-5))*5} B</caption></box>
+{/each}</card>`;
+test("renders reactive packet segmentation for MTU and payload", () => {
+  const {CGORichMarkup: rich, CGORichExpressions: expressions} = loadRichMarkupContext();
+  const {blocks} = rich.extractBlocks(testSource);
+  assert.equal(blocks.length, 1);
+  const html = rich.renderBlock(blocks[0].ast, (value) => marked.parseInline(value.trim()), {context: blocks[0].context});
+  assert.match(html, /gap:2px/);
+  assert.match(html, /flex:23 1 0px;[^"]*height:18px;background-color:#d97706/);
+  assert.match(html, />55<\/span> B/);
+  assert.doesNotMatch(html, /\{Math\.ceil|\{#each/);
+  const bindings = Array.from(html.matchAll(/data-cgo-rich-expression="([^"]+)"/g), match => JSON.parse(match[1].replace(/&quot;/g,'"').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>')));
+  const visible = payload => bindings.filter(binding => binding.target === "hidden" && expressions.evaluate(binding.ast, {payload}));
+  assert.equal(visible(40).length, 7);
+  assert.equal(visible(512).length, 29+9+5+3+3);
+  const flex = bindings.filter(binding => binding.target === "flex");
+  assert.equal(expressions.evaluate(flex[0].ast, {payload: 512}), 23);
+  assert.equal(expressions.evaluate(flex[28].ast, {payload: 512}), 13);
+});
+
+test("renders editable array states and reactive conditional SVG waveforms", () => {
+  const { CGORichMarkup: rich, CGORichExpressions: expressions } = loadRichMarkupContext();
+  const source = `{@body const [mode,setMode]=DIL.useState("locked")}
+{@body const [locks,setLocks]=DIL.useState(["locked","locked","unlocked"])}
+{@body const count=locks.filter(x=>x===mode).length}
+{@body const total=locks.filter(x=>x!=="disabled").length}
+<card gap={3}>
+<row><select value={mode} onChange={setMode} options={[{"label":"全施錠","value":"locked"},{"label":"全解錠","value":"unlocked"},{"label":"なし","value":"off"}]}/></row>
+{#each locks as l,i}
+<row>**L{i+1}**<spacer/><select value={l} onChange={v=>setLocks(old=>old.map((x,j)=>j===i?v:x))} options={[{"label":"施錠","value":"locked"},{"label":"解錠","value":"unlocked"},{"label":"異常","value":"jammed"},{"label":"未使用","value":"disabled"}]}/></row>
+{/each}
+{@body const pattern=mode==="off"||!total?"off":locks.includes("jammed")?"jammed":locks.includes("moving")?"moving":locks.includes("unknown")?"unknown":count===total?"on":count===2?"two":count===1?"one":"off"}
+<row><text>{({off:"消灯",on:"常時点灯",one:"1回点滅",two:"2回点滅",moving:"動作中",unknown:"状態不明",jammed:"異常点滅"})[pattern]}</text></row>
+<svg viewBox="0 0 300 36" width="100%">
+<rect x="0" y="4" width="300" height="28" rx="4" fill="#888888" opacity=".13"/>
+{#each Array.from({length:120},(_,i)=>i) as i}
+{#if pattern==="on"||(pattern==="one"&&i*25%1500<250)||(pattern==="two"&&i*25%1500<1000&&i*25%500<250)||(pattern==="moving"&&i*25%500<250)||(pattern==="unknown"&&i*25%2000<100)||(pattern==="jammed"&&i*25%200<100)}
+<rect x={i*2.5} y="4" width="2.6" height="28" fill="#3288ef"/>
+{/if}
+{/each}
+</svg></card>`;
+  for (const input of [source, rich.normalizeChatgptUiArtifacts(source)]) {
+    const { blocks } = rich.extractBlocks(input);
+    assert.equal(blocks.length, 1);
+    const html = rich.renderBlock(blocks[0].ast, (value, { inline }) => value.trim().startsWith("<svg") ? value.trim() : inline ? marked.parseInline(value.trim()) : marked.parse(value.trim()), { context: blocks[0].context });
+    assert.equal((html.match(/<select /g) || []).length, 4);
+    for (let index = 0; index < 3; index++) {
+      assert.match(html, new RegExp('data-cgo-rich-model-input="locks" data-cgo-rich-model-path="' + index + '"'));
+      assert.match(html, new RegExp('<strong>L' + (index + 1) + '</strong>'));
+    }
+    assert.match(html, />2回点滅<\/span>/);
+    assert.equal((html.match(/<g id="[^"]+" opacity="[01]">/g) || []).length, 120);
+    assert.equal((html.match(/<g id="[^"]+" opacity="1">/g) || []).length, 40);
+    assert.doesNotMatch(html, /<cgo-condition|\{#each/);
+    const encoded = html.match(/data-cgo-rich-svg-bindings="([^"]+)"/)[1];
+    const bindings = JSON.parse(encoded.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>'));
+    const derived = Object.entries(blocks[0].context.derived);
+    for (const [mode, locks, expected, illuminated] of [
+      ["locked", ["locked","locked","locked"], "on", 120],
+      ["off", ["locked","locked","locked"], "off", 0],
+      ["locked", ["jammed","locked","unlocked"], "jammed", 60],
+      ["locked", ["disabled","disabled","disabled"], "off", 0],
+    ]) {
+      const values = { mode, locks };
+      expressions.updateDerived(values, derived);
+      assert.equal(values.pattern, expected);
+      assert.equal(bindings.filter(({ attrs }) => expressions.evaluate(attrs[0].ast, values)).length, illuminated);
+    }
+  }
 });

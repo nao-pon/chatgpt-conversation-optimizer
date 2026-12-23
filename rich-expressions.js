@@ -197,12 +197,27 @@
         if (a === ">=") return left >= right;
       }
       if (kind === "call") {
+        if (b[0] === "name" && b[1] === "Math" && ["ceil", "floor", "round", "abs", "min", "max"].includes(a)) {
+          const args = c.map((argument) => read(argument, scope));
+          if (!args.length || !args.every(Number.isFinite)) throw new Error("Expected finite numbers");
+          if (!["min", "max"].includes(a) && args.length !== 1) throw new Error("Expected one number");
+          return Math[a](...args);
+        }
+        if (b[0] === "name" && b[1] === "Array" && a === "from" && c.length === 2 && c[1][0] === "indexed-predicate") {
+          const length = read(c[0], scope)?.length;
+          if (!Number.isInteger(length) || length < 0 || length > 256) throw new Error("Invalid array length");
+          const [, item, index, body] = c[1];
+          return Array.from({ length }, (_, i) => read(body, { ...scope, [item]: undefined, [index]: i }));
+        }
         if (a === "stringify" && b[0] === "name" && b[1] === "JSON" && c.length === 3 && read(c[1], scope) === null) {
           const spaces = read(c[2], scope);
           if (!Number.isInteger(spaces) || spaces < 0 || spaces > 4) throw new Error("Invalid indentation");
           return JSON.stringify(read(c[0], scope), null, spaces);
         }
         const target = read(b, scope);
+        if (a === "includes" && Array.isArray(target) && target.length <= 256 && c.length === 1) {
+          return target.includes(read(c[0], scope));
+        }
         if (a === "toUpperCase" && typeof target === "string" && !c.length) return target.toUpperCase();
         if (a === "toLocaleString" && Number.isFinite(target) && !c.length) return target.toLocaleString();
         if (a === "toFixed" && typeof target === "number" && c.length === 1) {

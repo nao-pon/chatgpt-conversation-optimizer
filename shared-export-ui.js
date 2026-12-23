@@ -724,6 +724,9 @@
       if (value === undefined) continue;
       if (binding.target === "hidden") element.hidden = !value;
       else if (binding.target === "disabled") element.disabled = Boolean(value);
+      else if (binding.target === "flex") {
+        if (Number.isFinite(value) && value >= 0) element.style.flex = `${value} 1 0px`;
+      }
       else element.textContent = String(value);
     }
     refreshAppIndicators(block, values);
@@ -743,6 +746,11 @@
         if (!shape) continue;
         for (const binding of attrs) {
           const name = binding.target;
+          if (name === "opacity") {
+            const value = evaluateBinding(binding, values);
+            shape.setAttribute("opacity", value ? "1" : "0");
+            continue;
+          }
           if (!["x", "y", "x1", "x2", "y1", "y2", "cx", "cy", ...nonnegativeSvg].includes(name)) continue;
           const value = evaluateBinding(binding, values);
           if (typeof value === "number") shape.setAttribute(name, String(nonnegativeSvg.includes(name) ? Math.max(0, value) : value));

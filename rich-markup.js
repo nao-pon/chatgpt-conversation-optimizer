@@ -8,6 +8,7 @@
     "card",
     "box",
     "row",
+    "col",
     "text",
     "title",
     "badge",
@@ -68,11 +69,12 @@
   const NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
   const MAX_BLOCK_LENGTH = 100000;
   const MAX_EXPANDED_BLOCK_LENGTH = 500000;
-  const MAX_NODES = 240;
+  const MAX_NODES = 700;
   const MAX_DEPTH = 16;
   const MAX_EACH_ITEMS = 50;
   const MAX_RANGE_ITEMS = 256;
   const MAX_EACH_DEPTH = 6;
+  const DYNAMIC_LOOP_EXPRESSION = Symbol("dynamicLoopExpression");
   let renderedBlockSequence = 0;
 
   const ICONS = Object.freeze({
@@ -105,6 +107,9 @@
       <path d="M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/>`,
     wifi: `<path d="M3 9a15 15 0 0 1 18 0M6 12a10 10 0 0 1 12 0M9 15a5 5 0 0 1 6 0m-3 3h.01"/>`,
     bluetooth: `<path d="m7 7 10 10-5 4V3l5 4L7 17"/>`,
+    "door-open": `<path d="M3 21h18M6 21V4a1 1 0 0 1 1-1h11v18M6 21V6l9-3v18M11 12h.01"/>`,
+    "arrow-left-right": `<path d="M3 7h18m-4-4 4 4-4 4M21 17H3m4-4-4 4 4 4"/>`,
+    router: `<rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 14V9m10 5V9M4 6a5 5 0 0 1 6 0m4 0a5 5 0 0 1 6 0M7 18h.01M11 18h.01"/>`,
     plus: `<path d="M12 5v14M5 12h14"/>`,
     minus: `<path d="M5 12h14"/>`,
     copy: `<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>`,
@@ -240,7 +245,11 @@
     if (checklist) {
       const [, state, setter, collection, literal] = checklist;
       const initial = literal && parseLiteralArray(literal);
-      if (literal && !initial?.every((item) => typeof item === "boolean")) return false;
+      if (literal && !initial) return false;
+      if (literal && !initial.every((item) => typeof item === "boolean")) {
+        context.states[state] = { value: initial, setter };
+        return true;
+      }
       context.states[state] = { checklist: collection, initialChecks: initial, setter };
       return true;
     }
@@ -320,6 +329,14 @@
     return directives;
   }
 
+  function substituteLoopScalars(expression, bindings) {
+    return expression.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|(?<![\w$.])([a-zA-Z_$][\w$]*)\b/g, (whole, name) => {
+      const value = bindings.get(name);
+      if (typeof value === "number" || typeof value === "boolean") return `(${value})`;
+      return value?.[DYNAMIC_LOOP_EXPRESSION] ?? whole;
+    });
+  }
+
   function interpolateEachText(source, bindings, start, codeRanges, references) {
     if (!bindings.size) return source;
     const scope = Object.fromEntries(bindings);
@@ -365,7 +382,10 @@
           : text.replace(/[!-/:-@\x5b-\x60{-~]/g, (character) => `&#${character.charCodeAt(0)};`);
         replacement = attribute ? `"${escaped}"` : escaped;
       }
-      if (replacement === undefined && expression !== original) replacement = `{${expression}}`;
+      if (replacement === undefined) {
+        const substituted = substituteLoopScalars(expression, bindings);
+        if (substituted !== original) replacement = `{${substituted}}`;
+      }
       if (replacement !== undefined) {
         output += source.slice(cursor, offset) + replacement;
         cursor = end;
@@ -438,7 +458,28 @@
         append(interpolateEachText(markup.slice(start, loop.start), bindings, start, codeRanges, references));
         const collection = loop.range ?? loop.literal ?? (loop.predicate ? context.collections[loop.ast[2][1]]
           : loop.ast ? resolveLoopItems(loop.ast, { ...context.collections, ...Object.fromEntries(bindings) }, context, references) : context.collections[loop.source]);
-        if (!Array.isArray(collection) || collection.length > (loop.range ? MAX_RANGE_ITEMS : MAX_EACH_ITEMS) || depth === MAX_EACH_DEPTH) {
+        const stateArray = loop.ast?.[0] === "name" && !bindings.has(loop.source)
+          ? context.states[loop.source]?.value : undefined;
+        const dynamicSource = loop.source && substituteLoopScalars(loop.source, bindings);
+        const dynamicAst = dynamicSource && expressions?.parse(dynamicSource);
+        const initialValues = { ...context.collections, ...Object.fromEntries(Object.entries(context.states).map(([name, state]) => [name, state.value])) };
+        const dynamicItems = !Array.isArray(collection) && dynamicAst?.[0] === "call" && dynamicAst[1] === "from"
+          ? expressions.evaluate(dynamicAst, initialValues) : undefined;
+        if (depth < MAX_EACH_DEPTH && Array.isArray(stateArray) && stateArray.length <= MAX_EACH_ITEMS) {
+          for (const index of stateArray.keys()) {
+            const scope = new Map(bindings).set(loop.alias, { [DYNAMIC_LOOP_EXPRESSION]: `${loop.source}[${index}]` });
+            if (loop.index) scope.set(loop.index, index);
+            output += expand(loop.bodyStart, loop.bodyEnd, loop.children, scope, depth + 1);
+          }
+        } else if (depth < MAX_EACH_DEPTH && Array.isArray(dynamicItems) && dynamicItems.length <= MAX_EACH_ITEMS) {
+          for (let index = 0; index < MAX_EACH_ITEMS; index++) {
+            const scope = new Map(bindings).set(loop.alias, { [DYNAMIC_LOOP_EXPRESSION]: `(${dynamicSource})[${index}]` });
+            if (loop.index) scope.set(loop.index, index);
+            append(conditionTag({ ast: ["binary", "<", ["literal", index], ["field", "length", dynamicAst]] }));
+            output += expand(loop.bodyStart, loop.bodyEnd, loop.children, scope, depth + 1);
+            append("</cgo-condition>");
+          }
+        } else if (!Array.isArray(collection) || collection.length > (loop.range ? MAX_RANGE_ITEMS : MAX_EACH_ITEMS) || depth === MAX_EACH_DEPTH) {
           append(markup.slice(loop.start, loop.end));
         } else {
           for (const [index, item] of collection.entries()) {
@@ -1590,7 +1631,19 @@
     return node.children.map((child) => {
       if (child.type === "svg") {
         const bindings = [];
-        const markup = child.markup.replace(/<(?:rect|circle|line|text|ellipse)\b[^<>]*>/g, (tag) => {
+        const conditionalMarkup = child.markup.replace(/<cgo-condition data="([^"]+)">|<\/cgo-condition>/g, (tag, data) => {
+          if (!data) return "</g>";
+          try {
+            const condition = JSON.parse(decodeURIComponent(data));
+            const binding = dynamicBinding(condition.ast, { ...renderContext, locals: { ...renderContext.locals, ...condition.locals } }, "opacity");
+            const id = `${renderContext.blockId}-svg-${++renderContext.sequence.svg}`;
+            bindings.push({ id, attrs: [binding] });
+            return `<g id="${id}" opacity="${readDynamic(binding, renderContext) ? 1 : 0}">`;
+          } catch (_) {
+            return '<g opacity="0">';
+          }
+        });
+        const markup = conditionalMarkup.replace(/<(?:rect|circle|line|text|ellipse)\b[^<>]*>/g, (tag) => {
           if (/\sid\s*=/.test(tag)) return tag;
           const attrs = [];
           const updated = tag.replace(/\s(x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|width|height)=\{([^{}]+)\}/g, (whole, name, expression) => {
@@ -1745,11 +1798,11 @@
     const styles = color ? [`color:${color}`] : [];
     let binding = "";
 
-    if (node.tag === "box" || node.tag === "card") {
+    if (["box", "card", "col"].includes(node.tag)) {
       const border = normalizeAttributeValue(node.attrs.border);
       const borderStyles = renderBorderStyles(node.attrs.border);
+      if (node.tag !== "box") classes.push("cgo-rich-box");
       if (node.tag === "card") {
-        classes.push("cgo-rich-box");
         addEnumClass(classes, "cgo-rich-card-theme", node.attrs.theme, ["light"]);
         renderContext = { ...renderContext, inCard: true };
       }
@@ -1764,6 +1817,13 @@
       addEnumClass(classes, "cgo-rich-justify", node.attrs.justify, ["start", "center", "end", "between", "around"]);
       if (String(node.attrs.clip) === "true") classes.push("cgo-rich-clip");
       if (normalizeAttributeValue(node.attrs.flex) === "1") classes.push("cgo-rich-flex-1");
+      else if (node.attrs.flex !== undefined) {
+        const ast = expressions?.parse(node.attrs.flex);
+        const flexBinding = ast && dynamicBinding(ast, renderContext, "flex");
+        const value = flexBinding && readDynamic(flexBinding, renderContext);
+        if (Number.isFinite(value) && value >= 0) styles.push(`flex:${value} 1 0px`);
+        if (flexBinding && expressions.evaluate(ast, {}) === undefined) binding += bindingAttribute(flexBinding);
+      }
       const progress = String(node.attrs.width ?? "").trim().match(CHECKLIST_PROGRESS_PATTERN);
       const state = progress && getChecklistCountState(progress[1], renderContext.context);
       const checklist = state && getChecklist(renderContext.context, state);
@@ -1776,6 +1836,8 @@
     }
 
     if (node.tag === "row") {
+      const gap = String(node.attrs.gap ?? "").match(/^(\d+(?:\.\d+)?)px$/);
+      if (gap && Number(gap[1]) <= 100) styles.push(`gap:${Number(gap[1])}px`);
       addEnumClass(classes, "cgo-rich-gap", node.attrs.gap, ["0", "1", "2", "3", "4", "5", "6"]);
       addEnumClass(classes, "cgo-rich-align", node.attrs.align, ["start", "center", "end", "stretch"]);
       addEnumClass(classes, "cgo-rich-justify", node.attrs.justify, ["start", "center", "end", "between", "around"]);
