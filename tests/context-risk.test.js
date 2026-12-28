@@ -39,55 +39,52 @@ function loadConfig() {
   return window.__CGO;
 }
 
-test("conversation structure risk starts after the observed baseline", () => {
-  const CGO = loadConfig();
-  assert.equal(CGO.getProjectGuideLevel({
-    mappingCount: 1525,
-    turnCount: 1004,
-    autoAdjustScore: 3362,
-  }), 0);
-  assert.equal(CGO.getProjectGuideLevel({
-    mappingCount: 1550,
-    turnCount: 1020,
-    autoAdjustScore: 3400,
-  }), 1);
-  assert.equal(CGO.getProjectGuideLevel({
-    mappingCount: 1680,
-    turnCount: 1110,
-    autoAdjustScore: 3700,
-  }), 2);
-  assert.equal(CGO.getProjectGuideLevel({
-    mappingCount: 1830,
-    turnCount: 1205,
-    autoAdjustScore: 4040,
-  }), 3);
-});
-
-test("November 2026 observation does not warn at exactly the baseline", () => {
+test("conversation structure risk starts at 80% of the new node reference", () => {
   const CGO = loadConfig();
   const stats = {
-    mappingCount: 1525,
-    chainLength: 1525,
-    turnCount: 1004,
-    autoAdjustScore: 3362.449,
-    currentNodeId: "limit-message",
-    currentNodeRole: "assistant",
+    turnCount: 500,
+    autoAdjustScore: 1600,
+  };
+  for (const [mappingCount, level] of [
+    [1999, 0],
+    [2000, 1],
+    [2500, 1],
+    [2749, 1],
+    [2750, 2],
+    [2999, 2],
+    [3000, 3],
+  ]) {
+    assert.equal(CGO.getProjectGuideLevel({ ...stats, mappingCount }), level);
+  }
+  const structure = CGO.getConversationStructureRiskDetails({
+    ...stats,
+    mappingCount: 1999,
+    chainLength: 2000,
+  });
+  assert.equal(structure.level, 1);
+  assert.equal(structure.progressPercent, 80);
+  assert.equal(structure.replyLimitReached, false);
+  assert.equal(structure.directFailureSignal, false);
+  assert.equal(CGO.getProjectGuideProfileKey(stats), "structure-v3:2500:1646:5511");
+});
+
+test("reaching the new reference does not imply a reply-limit failure", () => {
+  const CGO = loadConfig();
+  const stats = {
+    mappingCount: 2500,
+    chainLength: 2500,
+    turnCount: 1646,
+    autoAdjustScore: 5511,
     currentMessageStatus: "finished_successfully",
     currentMessageEndTurn: false,
-    latestAssistantMessageId: "previous-reply",
     latestAssistantStatus: "finished_successfully",
     latestAssistantEndTurn: false,
   };
-
-  assert.equal(CGO.getProjectGuideLevel(stats), 0);
   const structure = CGO.getConversationStructureRiskDetails(stats);
-  assert.ok(structure.ratio >= 1);
+  assert.equal(structure.progressPercent, 100);
+  assert.equal(structure.level, 1);
   assert.equal(structure.replyLimitReached, false);
   assert.equal(structure.directFailureSignal, false);
-  assert.equal(
-    CGO.getProjectGuideProfileKey(stats),
-    "structure-v2:1525:1004:3362"
-  );
 });
 
 test("reply-limit state uses a fresh dismissal profile", () => {
@@ -107,11 +104,11 @@ test("reply-limit state uses a fresh dismissal profile", () => {
   assert.equal(CGO.getProjectGuideLevel(limited), 3);
   assert.equal(
     CGO.getProjectGuideProfileKey(base),
-    "structure-v2:1525:1004:3362"
+    "structure-v3:2500:1646:5511"
   );
   assert.equal(
     CGO.getProjectGuideProfileKey(limited),
-    "structure-v2:1525:1004:3362:reply-limit"
+    "structure-v3:2500:1646:5511:reply-limit"
   );
 });
 
@@ -129,7 +126,7 @@ test("explicit conversation-too-large response is sufficient without structure s
   );
   assert.equal(
     CGO.getProjectGuideProfileKey(stats),
-    "structure-v2:1525:1004:3362:reply-limit"
+    "structure-v3:2500:1646:5511:reply-limit"
   );
 });
 
@@ -142,7 +139,7 @@ test("read-only is a gated handoff signal, not proof of the reply limit", () => 
     conversationReadOnly: true,
   };
   const longConversation = {
-    mappingCount: 1550,
+    mappingCount: 2000,
     turnCount: 1020,
     autoAdjustScore: 3400,
     conversationReadOnly: true,
@@ -156,11 +153,11 @@ test("read-only is a gated handoff signal, not proof of the reply limit", () => 
   assert.equal(details.directFailureSignal, true);
   assert.equal(
     CGO.getProjectGuideProfileKey(longConversation),
-    "structure-v2:1525:1004:3362:read-only"
+    "structure-v3:2500:1646:5511:read-only"
   );
 });
 
-test("previously observed long conversations now map to the strong stage", () => {
+test("recent observed long conversations use the new reference", () => {
   const CGO = loadConfig();
   const longConversation = {
     mappingCount: 2174,
@@ -175,26 +172,26 @@ test("previously observed long conversations now map to the strong stage", () =>
     autoAdjustScore: 5173.292333333334,
   };
 
-  assert.equal(CGO.getProjectGuideLevel(longConversation), 3);
-  assert.equal(CGO.getProjectGuideLevel(failedConversation), 3);
+  assert.equal(CGO.getProjectGuideLevel(longConversation), 1);
+  assert.equal(CGO.getProjectGuideLevel(failedConversation), 1);
 });
 
-test("one structural outlier does not dominate the median", () => {
+test("secondary statistics are used when node counts are unavailable", () => {
   const CGO = loadConfig();
   const stats = {
-    mappingCount: 2800,
     turnCount: 500,
     autoAdjustScore: 1600,
   };
 
   assert.equal(CGO.getProjectGuideLevel(stats), 0);
-  assert.ok(CGO.getConversationStructureRiskDetails(stats).ratio < 1.01);
+  assert.ok(CGO.getConversationStructureRiskDetails(stats).ratio < 0.8);
+  assert.equal(CGO.getProjectGuideLevel({ turnCount: 1646, autoAdjustScore: 5511 }), 1);
 });
 
-test("persistence and stream failures raise a strong warning after the baseline", () => {
+test("persistence and stream failures raise a strong warning from the first threshold", () => {
   const CGO = loadConfig();
   const base = {
-    mappingCount: 1550,
+    mappingCount: 2000,
     turnCount: 1020,
     autoAdjustScore: 3400,
   };
@@ -208,7 +205,7 @@ test("persistence and stream failures raise a strong warning after the baseline"
   assert.equal(CGO.getProjectGuideLevel({ ...base, streamIncomplete: true }), 3);
 
   const nearLimit = {
-    mappingCount: 1680,
+    mappingCount: 2750,
     turnCount: 1110,
     autoAdjustScore: 3700,
     streamDone: true,

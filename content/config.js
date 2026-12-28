@@ -86,15 +86,15 @@
 
   CGO.SETTING_STORAGE_KEY = "cgo_settings";
   const CONVERSATION_STRUCTURE_BASELINES = Object.freeze({
-    // A conversation was observed reaching its server-side limit near these
-    // values in November 2026. This is a conservative advisory reference, not
-    // a universal limit: other conversations can continue well beyond it.
-    nodeCount: 1525,
-    turnCount: 1004,
-    autoAdjustScore: 3362,
+    // Recent observed server-side limits range from 2,241 to 2,994 nodes.
+    // The 2,500-node advisory reference is not a universal limit.
+    // Scale secondary fallback references from the previous observation.
+    nodeCount: 2500,
+    turnCount: 1646,
+    autoAdjustScore: 5511,
   });
   const CONVERSATION_STRUCTURE_THRESHOLDS = Object.freeze({
-    level1: 1.01,
+    level1: 0.8,
     level2: 1.1,
     level3: 1.2,
   });
@@ -212,8 +212,8 @@
 
   /**
    * Estimate conversation-storage risk from empirically observed structural
-   * limits. The median of node, role-message, and weighted-score progress keeps
-   * one unusual conversation characteristic from dominating the warning.
+   * limits. Use node progress when available, with role-message and weighted
+   * score progress as fallbacks when node counts are unavailable.
    *
    * @param {?Object} [stats=null] - Conversation statistics from the page hook.
    * @returns {?Object} Structural risk details, or null without usable inputs.
@@ -229,18 +229,13 @@
       stats?.conversationTooLarge === true ||
       stats?.conversationLimitCode === "conversation_too_large";
     const conversationReadOnly = stats?.conversationReadOnly === true;
-    const ratios = [
-      nodeCount > 0
-        ? nodeCount / CONVERSATION_STRUCTURE_BASELINES.nodeCount
-        : 0,
-      turnCount > 0
-        ? turnCount / CONVERSATION_STRUCTURE_BASELINES.turnCount
-        : 0,
-      autoAdjustScore > 0
-        ? autoAdjustScore / CONVERSATION_STRUCTURE_BASELINES.autoAdjustScore
-        : 0,
-    ].filter((value) => Number.isFinite(value) && value > 0)
-      .sort((left, right) => left - right);
+    const ratios = Number.isFinite(nodeCount) && nodeCount > 0
+      ? [nodeCount / CONVERSATION_STRUCTURE_BASELINES.nodeCount]
+      : [
+          turnCount / CONVERSATION_STRUCTURE_BASELINES.turnCount,
+          autoAdjustScore / CONVERSATION_STRUCTURE_BASELINES.autoAdjustScore,
+        ].filter((value) => Number.isFinite(value) && value > 0)
+          .sort((left, right) => left - right);
 
     if (!ratios.length) {
       if (!explicitReplyLimit) return null;
@@ -325,7 +320,8 @@
   function getProjectGuideProfileKey(stats = null) {
     const structure = getConversationStructureRiskDetails(stats);
     if (structure) {
-      return `structure-v2:1525:1004:3362${
+      const { nodeCount, turnCount, autoAdjustScore } = CONVERSATION_STRUCTURE_BASELINES;
+      return `structure-v3:${nodeCount}:${turnCount}:${autoAdjustScore}${
         structure.replyLimitReached
           ? ":reply-limit"
           : structure.conversationReadOnly
