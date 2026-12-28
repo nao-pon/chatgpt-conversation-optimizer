@@ -656,7 +656,7 @@ test("project guide handoff ZIP button shows progress, completion, and retry sta
     },
   };
   const migrateButton = { textContent: "", addEventListener() {} };
-  const hideButton = { textContent: "", addEventListener() {} };
+  const hideButton = { dataset: {}, textContent: "", addEventListener() {} };
   const title = { textContent: "" };
   const body = { textContent: "" };
   const headerActions = {
@@ -696,6 +696,7 @@ test("project guide handoff ZIP button shows progress, completion, and retry sta
   CGO.isProjectGuideDismissed = async () => false;
   CGO.t = (key) => ({
     handoff_zip_button: "Save handoff ZIP",
+    handoff_prompt_copy_button: "Copy instructions",
     hide_button: "Hide",
     exporting: "Exporting...",
     export_retry: "Retry",
@@ -741,7 +742,7 @@ test("reply-limit and read-only guides hide migration and promote handoff ZIP", 
     setAttribute() {},
     addEventListener() {},
   };
-  const hideButton = { textContent: "", addEventListener() {} };
+  const hideButton = { dataset: {}, textContent: "", addEventListener() {} };
   const title = { textContent: "" };
   const body = { textContent: "" };
   const headerActions = { after(guide) { mountedGuide = guide; } };
@@ -783,6 +784,7 @@ test("reply-limit and read-only guides hide migration and promote handoff ZIP", 
   CGO.t = (key) => ({
     migration_prompt_button: "Request migration prompt",
     handoff_zip_button: "Save handoff ZIP",
+    handoff_prompt_copy_button: "Copy instructions",
     hide_button: "Hide",
     reply_limit_reached_title: "Reply limit reached",
     reply_limit_reached_body: "Extract the handoff ZIP and attach its Markdown files.",
@@ -795,6 +797,7 @@ test("reply-limit and read-only guides hide migration and promote handoff ZIP", 
   assert.equal(guide.hidden, false);
   assert.equal(guide.dataset.replyLimitReached, "true");
   assert.equal(guide.dataset.handoffOnly, "true");
+  assert.equal(hideButton.textContent, "Copy instructions");
   assert.equal(migrateButton.hidden, true);
   assert.equal(handoffButton.textContent, "Save handoff ZIP");
   assert.equal(handoffButton.dataset.baseTitle, "Save handoff ZIP");
@@ -810,7 +813,13 @@ test("reply-limit and read-only guides hide migration and promote handoff ZIP", 
 
   assert.equal(guide.dataset.replyLimitReached, "false");
   assert.equal(guide.dataset.handoffOnly, "true");
+  assert.equal(hideButton.textContent, "Copy instructions");
   assert.equal(migrateButton.hidden, true);
   assert.equal(title.textContent, "This conversation is read-only");
   assert.equal(body.textContent, "Save a handoff ZIP to continue.");
+
+  CGO.getConversationStructureRiskDetails = () => ({});
+  await CGO.updateProjectGuideVisibility();
+  assert.equal(hideButton.textContent, "Hide");
+  assert.equal(migrateButton.hidden, false);
 });

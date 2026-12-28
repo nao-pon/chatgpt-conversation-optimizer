@@ -534,6 +534,36 @@
     if (!copied) throw new Error("Clipboard write failed");
   }
 
+  async function copyHandoffPrompt(button) {
+    const baseTitle = button.dataset.baseTitle;
+    try {
+      const language = /^ja(?:[-_]|$)/i.test(String(CGO.DETECTION_LANG || ""))
+        ? "ja"
+        : "en";
+      const catalog = await CGO.loadHandoffPromptCatalog?.();
+      const prompt = CGO.buildHandoffPromptMarkdown?.(language, {
+        bilingual: false,
+        catalog,
+      });
+      if (!prompt) throw new Error("Handoff prompt generator is unavailable");
+      await copyTextToClipboard(prompt);
+      if (button.dataset.baseTitle !== baseTitle) return;
+      button.textContent = CGO.t("copied_button") || "Copied";
+      button.title = button.textContent;
+    } catch (error) {
+      CGO.log("[error] handoff prompt copy failed", String(error));
+      if (button.dataset.baseTitle !== baseTitle) return;
+      button.textContent = CGO.t("copy_failed_button") || "Failed";
+      button.title = String(error?.message || error);
+    }
+
+    globalThis.setTimeout?.(() => {
+      if (button.dataset.baseTitle !== baseTitle) return;
+      button.textContent = baseTitle;
+      button.title = baseTitle;
+    }, 1500);
+  }
+
   /**
    * Create the alert button used to reopen a dismissed large-conversation guide.
    *
@@ -825,32 +855,7 @@
       }
     });
 
-    copyHandoffPromptBtn.addEventListener("click", async () => {
-      const baseTitle = copyHandoffPromptBtn.dataset.baseTitle;
-      try {
-        const language = /^ja(?:[-_]|$)/i.test(String(CGO.DETECTION_LANG || ""))
-          ? "ja"
-          : "en";
-        const catalog = await CGO.loadHandoffPromptCatalog?.();
-        const prompt = CGO.buildHandoffPromptMarkdown?.(language, {
-          bilingual: false,
-          catalog,
-        });
-        if (!prompt) throw new Error("Handoff prompt generator is unavailable");
-        await copyTextToClipboard(prompt);
-        copyHandoffPromptBtn.textContent = CGO.t("copied_button") || "Copied";
-        copyHandoffPromptBtn.title = copyHandoffPromptBtn.textContent;
-      } catch (error) {
-        CGO.log("[error] handoff prompt copy failed", String(error));
-        copyHandoffPromptBtn.textContent = CGO.t("copy_failed_button") || "Failed";
-        copyHandoffPromptBtn.title = String(error?.message || error);
-      }
-
-      globalThis.setTimeout?.(() => {
-        copyHandoffPromptBtn.textContent = baseTitle;
-        copyHandoffPromptBtn.title = baseTitle;
-      }, 1500);
-    });
+    copyHandoffPromptBtn.addEventListener("click", () => copyHandoffPrompt(copyHandoffPromptBtn));
 
     autoAdjustInput.addEventListener("change", () => {
       void updateAutoAdjustLabel();
@@ -1245,6 +1250,10 @@
     });
 
     hideBtn.addEventListener("click", async () => {
+      if (guide.dataset.handoffOnly === "true") {
+        await copyHandoffPrompt(hideBtn);
+        return;
+      }
       try {
         const conversationId = CGO.STATE.projectGuide?.conversationId || CGO.getConversationIdFromLocation?.() || "";
         const level = Number(CGO.STATE.projectGuide?.level || 0);
@@ -1381,6 +1390,7 @@
     const bodyEl = guide.querySelector(".cgo-project-guide-body");
     const migrateBtn = guide.querySelector(".cgo-project-guide-migrate");
     const handoffBtn = guide.querySelector(".cgo-project-guide-handoff");
+    const hideBtn = guide.querySelector(".cgo-project-guide-hide");
     const structure = CGO.getConversationStructureRiskDetails?.(stats) || null;
     const replyLimitReached = structure?.replyLimitReached === true;
     const conversationReadOnly = structure?.conversationReadOnly === true;
@@ -1390,6 +1400,14 @@
     titleEl.textContent = texts.title;
     bodyEl.textContent = texts.body;
     migrateBtn.hidden = handoffOnly;
+    const actionTitle = handoffOnly
+      ? (CGO.t("handoff_prompt_copy_button") || "Copy instructions")
+      : (CGO.t("hide_button") || "Hide");
+    if (hideBtn.dataset.baseTitle !== actionTitle) {
+      hideBtn.dataset.baseTitle = actionTitle;
+      hideBtn.textContent = actionTitle;
+      hideBtn.title = actionTitle;
+    }
     handoffBtn.textContent = CGO.t("handoff_zip_button") || "Save handoff ZIP";
     handoffBtn.dataset.baseTitle = handoffBtn.textContent;
     handoffBtn.title = handoffBtn.textContent;
