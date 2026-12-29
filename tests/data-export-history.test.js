@@ -45,6 +45,9 @@ function loadDataModule({ pathname = "/c/conversation-1", fetch = async () => ne
       getConversationIdFromLocation() {
         return "conversation-1";
       },
+      createHttpError(response, context) {
+        return new Error(`${context}: ${response.status}`);
+      },
       log() {},
     },
   };
@@ -162,6 +165,7 @@ test("Dot export resolves room ID and loads older messages despite null cursors"
   const conversation = await CGO.getConversationForExport();
   const chain = CGO.buildExportChain(conversation.mapping, conversation.current_node);
   assert.equal(calls.length, 4);
+  assert.deepEqual(calls.slice(1).map((path) => new URL(path, "https://chatgpt.com").searchParams.get("limit")), ["32", "32", "32"]);
   assert.equal(conversation.title, "Dot");
   assert.equal(conversation.__cgo_history_complete, true);
   assert.equal(chain.length, 2);
@@ -185,4 +189,32 @@ test("Dot export resolves room ID and loads older messages despite null cursors"
   assert.equal(await CGO.resolveDownloadUrlFromFileId(fileId, dotId), downloadUrl);
   assert.equal(calls.length, 6);
   assert.equal(calls[5], "/backend-api/messaging/rooms/room/messages?limit=32");
+});
+
+test("Dot export retries a failed history page with limit 20 and keeps its cursor", async () => {
+  const requests = [];
+  const item = (id, seconds) => ({
+    id, account_user_id: "owner", created_at: new Date(seconds * 1000).toISOString(),
+    content: { text: id },
+  });
+  const CGO = loadDataModule({
+    pathname: "/dots/conversation-1",
+    fetch: async (path) => {
+      if (path.startsWith("/backend-api/tbo/")) {
+        return Response.json({ messaging_room_id: "room", owner_account_user_id: "owner" });
+      }
+      const query = new URL(path, "https://chatgpt.com").searchParams;
+      const before = query.get("before");
+      const limit = query.get("limit");
+      requests.push([before, limit]);
+      if (before === "newer~id" && limit === "32") return new Response("unavailable", { status: 503 });
+      const items = !before ? [item("newer~id", 2)] : before === "newer~id" ? [item("older~id", 1)] : [];
+      return Response.json({ items });
+    },
+  });
+
+  const conversation = await CGO.getConversationForExport();
+  assert.deepEqual(Object.keys(conversation.mapping), ["older~id", "newer~id"]);
+  assert.equal(conversation.__cgo_history_complete, true);
+  assert.deepEqual(requests, [[null, "32"], ["newer~id", "32"], ["newer~id", "20"], ["older~id", "20"]]);
 });

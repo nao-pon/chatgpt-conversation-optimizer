@@ -292,11 +292,25 @@
     const messages = new Map();
     const cursors = new Set();
     let before = "";
+    let limit = "32";
     while (true) {
-      const query = new URLSearchParams({ limit: before ? "20" : "32" });
+      const query = new URLSearchParams({ limit });
       if (before) query.set("before", before);
-      const page = await getJson(`${roomPath}?${query}`);
-      if (!Array.isArray(page?.items)) throw new Error("Invalid Dot history response");
+      const getPage = async () => {
+        const page = await getJson(`${roomPath}?${query}`);
+        if (!Array.isArray(page?.items)) throw new Error("Invalid Dot history response");
+        return page;
+      };
+      let page;
+      try {
+        page = await getPage();
+      } catch (error) {
+        if (limit === "20") throw error;
+        limit = "20";
+        query.set("limit", limit);
+        CGO.log("[warn] Dot history request failed; retrying with limit=20", { error: String(error) });
+        page = await getPage();
+      }
       if (page.items.length === 0) break;
       for (const item of page.items) {
         if (!item?.id || !Number.isFinite(Date.parse(item.created_at))) {
